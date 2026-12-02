@@ -608,6 +608,7 @@ function cdSignedOut() {
     cdLoaded = false;
     cdTypes = {}; cdFte = {}; cdEpic = {}; cdSettings = {}; cdLedger = {};
     cdPublished = null;
+    _cdLastSentSig = null;
     clearTimeout(_cdPubTimer);
     cdSel.types = cdSel.people = null;
 }
@@ -1068,8 +1069,8 @@ const CD_TYPE_COLS = [
     { key: 'match', label: 'Recognized by', pad: true, w: 'minmax(140px, 1.7fr)', tip: 'Words in the specimen’s name, separated by ; — whole words; the longest match wins' },
     { key: 'codes', label: 'Billing codes', sort: true, pad: true, w: '112px', tip: 'CPT codes this type is billed under (from the Nov 19 2026 AP report); separate with commas' },
     { key: 'rvu', label: 'Work RVU', sort: true, num: true, pad: true, w: '96px', tip: 'Medicare work RVU of each billing code, in the same order (CMS 2026 fee schedule, October release). Hover for the professional (-26) total' },
-    { key: 'minutes', label: 'First', sort: true, num: true, pad: true, w: '68px', tip: 'Minutes for the first unit (container, core, polyp)' },
-    { key: 'addMinutes', label: 'Additional', sort: true, num: true, pad: true, w: '84px', tip: 'Minutes for each additional unit' },
+    { key: 'minutes', label: 'First', sort: true, num: true, pad: true, w: '68px', tip: 'Minutes for the first unit (container, core, polyp). Counted once per case, however many lines of this type it has' },
+    { key: 'addMinutes', label: 'Additional', sort: true, num: true, pad: true, w: '84px', tip: 'Minutes for each additional unit, including further lines of this type in the same case (a marrow’s aspirate and biopsy lines are one marrow)' },
     { key: 'slides', label: 'Slides', sort: true, num: true, pad: true, w: '68px', tip: 'Usual slides per unit: more slides take a little longer, fewer a little less (−25% to +50%). Blank: not adjusted' },
     { key: 'services', label: 'Goes to', w: '196px', tip: 'Sent to whoever is on these services. Click a service once for first choice, again for backup (2nd), again to clear' },
     { key: 'readers', label: 'Read by', w: 'calc(var(--cd-readers, 4) * 36px)', tip: 'Only these pathologists read it (bone marrows)' },
@@ -1176,11 +1177,14 @@ function cdTypesViewHtml() {
 // it current: renderAll → cdPublishSoon.
 const CD_PUBLISH_DAYS = 10;
 let _cdPubTimer = null;
+let _cdLastSentSig = null;
 
 function cdPublishData() {
     const r6 = x => Math.round(x * 1e6) / 1e6;
     const days = {};
-    let d = new Date(today);
+    // The real date, not `today` — that is set at page load and goes stale
+    // in a tab left open for days.
+    let d = new Date(); d.setHours(0, 0, 0, 0);
     if (isWeekend(d) || getFederalHoliday(d)) d = nextWorkday(d);
     for (let i = 0; i < CD_PUBLISH_DAYS; i++, d = nextWorkday(d)) {
         const team = [...cdScheduled(d), ...cdLocumWorkers(d), ...cdDelnorWorkers(d)].map(w => ({
@@ -1236,6 +1240,11 @@ function cdPublish() {
     for (let i = 0; i < json.length; i++) { h ^= json.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
     data.sig = h.toString(36) + '-' + json.length;
     if (cdPublished && cdPublished.sig === data.sig) return;
+    // Write only when this session's own data changed. Two director
+    // sessions that disagree (a stale tab, older code) would otherwise
+    // overwrite each other every 1.5 s forever: ~2 GB/day of downloads.
+    if (_cdLastSentSig === data.sig) return;
+    _cdLastSentSig = data.sig;
     data.at = Date.now();
     db.ref('scheduler/caseDist/publish').set(data).catch(err => console.error('Could not publish for the workbook:', err));
 }

@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Excel add-in manifest: adds "Load case log" to Excel's Home tab. Upload it
+  in Excel (Home > Add-ins > More Add-ins > My Add-ins > Upload My Add-in).
+  The add-in's page is served by this repo's GitHub Pages site.
+-->
+<OfficeApp xmlns="http://schemas.microsoft.com/office/appforoffice/1.1"
+           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+           xmlns:bt="http://schemas.microsoft.com/office/officeappbasictypes/1.0"
+           xmlns:ov="http://schemas.microsoft.com/office/taskpaneappversionoverrides"
+           xsi:type="TaskPaneApp">
+  <Id>138c8f60-2aef-4835-aeb0-905f0407f974</Id>
+  <Version>1.0.0.0</Version>
+  <ProviderName>Pathology Schedule</ProviderName>
+  <DefaultLocale>en-US</DefaultLocale>
+  <DisplayName DefaultValue="Load case log"/>
+  <Description DefaultValue="Opens Epic's password-protected case log on this computer and puts it on the Cases sheet. The file is never uploaded."/>
+  <IconUrl DefaultValue="https://diffpath.github.io/schedule/addin/icon-32.png"/>
+  <HighResolutionIconUrl DefaultValue="https://diffpath.github.io/schedule/addin/icon-64.png"/>
+  <SupportUrl DefaultValue="https://diffpath.github.io/schedule/addin/taskpane.html"/>
+  <Hosts>
+    <Host Name="Workbook"/>
+  </Hosts>
+  <Requirements>
+    <Sets DefaultMinVersion="1.4">
+      <Set Name="ExcelApi" MinVersion="1.4"/>
+    </Sets>
+  </Requirements>
+  <DefaultSettings>
+    <SourceLocation DefaultValue="https://diffpath.github.io/schedule/addin/taskpane.html"/>
+  </DefaultSettings>
+  <Permissions>ReadWriteDocument</Permissions>
+  <VersionOverrides xmlns="http://schemas.microsoft.com/office/taskpaneappversionoverrides" xsi:type="VersionOverridesV1_0">
+    <Hosts>
+      <Host xsi:type="Workbook">
+        <DesktopFormFactor>
+          <ExtensionPoint xsi:type="PrimaryCommandSurface">
+            <OfficeTab id="TabHome">
+              <Group id="CaseLog.Group">
+                <Label resid="CaseLog.GroupLabel"/>
+                <Icon>
+                  <bt:Image size="16" resid="CaseLog.Icon16"/>
+                  <bt:Image size="32" resid="CaseLog.Icon32"/>
+                  <bt:Image size="80" resid="CaseLog.Icon80"/>
+                </Icon>
+                <Control xsi:type="Button" id="CaseLog.Button">
+                  <Label resid="CaseLog.ButtonLabel"/>
+                  <Supertip>
+                    <Title resid="CaseLog.ButtonLabel"/>
+                    <Description resid="CaseLog.ButtonTip"/>
+                  </Supertip>
+                  <Icon>
+                    <bt:Image size="16" resid="CaseLog.Icon16"/>
+                    <bt:Image size="32" resid="CaseLog.Icon32"/>
+                    <bt:Image size="80" resid="CaseLog.Icon80"/>
+                  </Icon>
+                  <Action xsi:type="ShowTaskpane">
+                    <TaskpaneId>CaseLogPane</TaskpaneId>
+                    <SourceLocation resid="CaseLog.Url"/>
+                  </Action>
+                </Control>
+              </Group>
+            </OfficeTab>
+          </ExtensionPoint>
+        </DesktopFormFactor>
+      </Host>
+    </Hosts>
+    <Resources>
+      <bt:Images>
+        <bt:Image id="CaseLog.Icon16" DefaultValue="https://diffpath.github.io/schedule/addin/icon-16.png"/>
+        <bt:Image id="CaseLog.Icon32" DefaultValue="https://diffpath.github.io/schedule/addin/icon-32.png"/>
+        <bt:Image id="CaseLog.Icon80" DefaultValue="https://diffpath.github.io/schedule/addin/icon-80.png"/>
+      </bt:Images>
+      <bt:Urls>
+        <bt:Url id="CaseLog.Url" DefaultValue="https://diffpath.github.io/schedule/addin/taskpane.html"/>
+      </bt:Urls>
+      <bt:ShortStrings>
+        <bt:String id="CaseLog.GroupLabel" DefaultValue="Case log"/>
+        <bt:String id="CaseLog.ButtonLabel" DefaultValue="Load case log"/>
+      </bt:ShortStrings>
+      <bt:LongStrings>
+        <bt:String id="CaseLog.ButtonTip" DefaultValue="Choose Epic's exported case log; it's unlocked on this computer and put on the Cases sheet. Then click Split cases."/>
+      </bt:LongStrings>
+    </Resources>
+  </VersionOverrides>
+</OfficeApp>

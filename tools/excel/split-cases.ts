@@ -190,6 +190,29 @@ class Splitter {
         if (pt.code && k.cptFloor[pt.code]) first = Math.max(first, k.cptFloor[pt.code]);
         return first + (units - 1) * add;
     }
+    // A case type's "First" minutes count once per case: further lines of
+    // the same type are more units of it, at "Additional" (a marrow bills
+    // Bone Marrow Aspirate and Bone Marrow Biopsy, one marrow; the director,
+    // Nov 2026). The line with the most minutes keeps the first unit.
+    firstOncePerType(parts: Part[]): void {
+        const byType = new Map<string, Part[]>();
+        parts.forEach(pt => {
+            if (!pt.type) return;
+            const list = byType.get(pt.type.id) || [];
+            list.push(pt);
+            byType.set(pt.type.id, list);
+        });
+        byType.forEach(list => {
+            if (list.length < 2) return;
+            const keep = list.reduce((a, b) => (b.minutes > a.minutes ? b : a));
+            list.forEach(pt => {
+                if (pt === keep || !pt.type) return;
+                const a = pt.type.addMinutes === null ? NaN : Number(pt.type.addMinutes);
+                const add = Number.isFinite(a) ? a : Number(pt.type.minutes) || 0;
+                pt.minutes = Math.max(1, pt.units || 1) * add;
+            });
+        });
+    }
     partSlides(pt: Part): number | null {
         const k = this.day.constants;
         const units = Math.max(1, pt.units || 1);
@@ -265,6 +288,9 @@ class Splitter {
             g.parts.forEach(pt => {
                 pt.type = pt.code && (this.stainRe.test(pt.code) || this.addonRe.test(pt.code)) ? null : this.matchType(pt.name);
                 pt.minutes = this.partMinutes(pt);
+            });
+            this.firstOncePerType(g.parts);
+            g.parts.forEach(pt => {
                 acc.minutes += pt.minutes;
                 const ps = this.partSlides(pt);
                 acc.typical = (acc.typical === null || ps === null) ? null : acc.typical + ps;

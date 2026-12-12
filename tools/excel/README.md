@@ -8,7 +8,9 @@ who's working, their services and the case types, and receives each pathologist'
 |---|---|
 | `Case Assignment.xlsx` | The empty workbook: sheets Cases, Assignments, Settings. No data, no key. |
 | `split-cases.ts` | Office Script behind the **Split cases** button. Same rules as the app had (ported from `case-distribution.js`). |
+| `split-delnor.ts` | Office Script behind the **Split Delnor** button: a list cut into batches, in order, for the day's Delnor sign-ups, even by RVU. |
 | `../../functions/case-api.js` | The `caseApi` Cloud Function the script calls. |
+| `../../addin/` | The **Load case log** Excel add-in: opens Epic's password-protected export in the browser and puts it on Cases (or Delnor cases). See below. |
 
 ## One-time setup
 
@@ -20,20 +22,73 @@ who's working, their services and the case types, and receives each pathologist'
    Type any long random text as the key when asked, and keep it for step 4.
 2. **Upload** `Case Assignment.xlsx` to your OneDrive or a SharePoint folder and open it in the browser.
 3. **Scripts:** Automate → New Script → replace the code with `split-cases.ts` → rename it *Split cases* →
-   Save → in the script's **…** menu choose *Add in workbook* (puts a button on the sheet). Copy the code
+   Save → in the script's **…** menu choose *Add in workbook* (puts a button on the sheet). Do the same
+   with `split-delnor.ts` as *Split Delnor*. Copy the code
    from a plain-text editor (Notepad, VS Code); the file is plain ASCII.
 4. **Settings sheet:** B1 is the endpoint address (check it matches the URL the deploy printed for
    `caseApi`); type the key into B2.
 
 ## Every day
 
-- Export Epic's case log, paste it at `Cases!A1`, click **Split cases**, then assign in Epic from
-  **Assignments** ("Typed in Epic" is the name to enter).
+- Export Epic's case log, then either Home → **Load case log** → choose the file, or open it and paste
+  it at `Cases!A1`. Click **Split cases**, then assign in Epic from **Assignments** ("Typed in Epic" is
+  the name to enter).
 - Assignments can't be changed by hand: the split is final. Pasting the same list again gives the same
   split and replaces its record rather than counting it twice.
 - If a script does nothing at all, connect to the hospital VPN and try again (the network can block Excel's script runner).
 - The app must have been opened by the director within the last ~10 working days (it publishes the team
   then); the script says so if not.
+
+## Load case log (add-in)
+
+A button on Excel's Home tab that saves opening the export, typing its password and pasting. It opens a
+panel: choose the downloaded .xlsx (or drop it on the panel), and the log lands on `Cases!A1` (or
+`Delnor cases!A2`), as text, exactly as Epic's file shows it. Then click Split cases as usual.
+
+- The file is unlocked and read **in the browser, on that computer** (`addin/caselog.js`, no libraries,
+  no network calls); it is never uploaded. Only the add-in's own code comes from the web, from this
+  repo's GitHub Pages site (`https://diffpath.github.io/schedule/addin/`).
+- The export password is typed in the panel; *Remember on this computer* keeps it in that browser.
+- Opened outside Excel (the taskpane.html address in a browser), the panel only shows what it would put
+  on the sheet: a way to try a log without touching the workbook.
+- Handles both kinds of password protection Excel writes (Agile and Standard) and unprotected files;
+  not old .xls files.
+
+**Setup, once per person** (in Excel on the web, the Case Assignment workbook open):
+
+1. Save `addin/manifest.xml` somewhere on the computer (from GitHub: open the file → *Download raw file*).
+2. Home → **Add-ins** → **More Add-ins** (or *Advanced*) → **My Add-ins** tab → **Upload My Add-in** →
+   Browse → `manifest.xml` → Upload.
+3. **Load case log** appears at the right end of the Home tab (or under Home → Add-ins).
+
+If **Upload My Add-in** is missing or refused, IT has turned off adding add-ins: they can deploy the same
+`manifest.xml` for chosen people (Microsoft 365 admin center → Settings → Integrated apps → Upload custom
+apps). A browser-uploaded add-in can disappear after clearing the browser's cache; upload it again.
+
+## Split Delnor
+
+A separate list divided only among the Delnor pathologists signed up on the app's Delnor sheet for the
+day (the same day Split cases uses: today before 3 pm, else the next working day).
+
+- Paste the list at `Delnor cases!A2` (the first run makes the *Delnor cases* and *Delnor assignments*
+  sheets), click **Split Delnor**, then assign in Epic from **Delnor assignments**.
+- The list keeps its order and is cut into one batch per pathologist (say cases 1–20, 21–40, 41–60). The cuts
+  are placed so the batches' RVUs come out as even as they can without reordering.
+- If that still leaves a batch more than 10% of an even share off (at least 0.75 RVU; say a big prostate
+  biopsy on a short list), the fewest cases possible change batch to bring the RVUs closer to even. Those
+  rows say "Out of list order" in the Note column, and the summary lists each batch's runs (`1 to 10, 12 to 15`).
+  The rows stay in list order. A case bigger than an even share stays where it is.
+- The first batch goes to whoever has gone longest without one (never had one comes first; ties go
+  alphabetically), the second batch to the next longest, and so on, whoever signs up. Settings B7
+  remembers who had the first batch when; clear it to start over.
+- Only work RVUs count: each case's billed codes × units at the CMS work RVU, stains left out. No minutes,
+  case types, services or ahead/behind. Cases stay whole.
+- Nothing is sent back to the app. Splitting the same day again (the same list, or after the sign-ups
+  changed) doesn't count that day twice.
+- Delnor cases!A1 holds a label; paste the list at A2, under it (pasting at A1 works too).
+- For the local assignment automation (assign-delnor.ahk): it pastes only when it finds that label, as
+  `#RUN <stamp>`, the list, then `#END` (rows below `#END` are ignored); the stamp comes back at
+  Delnor assignments!A2.
 
 The case assignment automation (AutoHotkey) is tabled at hospital IT's request. If it returns, it can
 copy Assignments directly; its copy-back step (`WaitForSplit`) will need updating to match.

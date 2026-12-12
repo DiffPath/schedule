@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Load case log</title>
+<!--
+  Excel add-in task pane: puts Epic's password-protected case log on the
+  Case Assignment workbook's Cases sheet (or Delnor cases), so it needn't be
+  opened and pasted by hand. The file is read and unlocked here, in the
+  browser (caselog.js); it is never uploaded and nothing is sent anywhere.
+  Opened outside Excel, it only shows what it would put on the sheet.
+-->
+<script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+<script src="caselog.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+    :root {
+        --bg: #eaf3fb; --paper: #f3f9fe; --ink: #111827; --muted: #4b5563;
+        --rule: #b8d4e8; --rule-soft: #d0e6f4; --accent: #1a5276; --accent-soft: rgba(26, 82, 118, 0.08);
+        --bad: #b92a2a; --good: #2a8c46;
+        --serif: 'Newsreader', Georgia, serif; --sans: 'IBM Plex Sans', system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 16px; font: 13px/1.45 var(--sans); color: var(--ink); background: #fff; }
+    h1 { font: 500 22px/1.2 var(--serif); margin: 0; }
+    .sub { color: var(--muted); margin: 2px 0 16px; }
+    .field { margin-bottom: 14px; }
+    .field > .label { display: block; font-weight: 500; margin-bottom: 5px; }
+    .toggle { display: inline-flex; padding: 3px; gap: 2px; background: var(--bg); border: 1px solid var(--rule-soft); border-radius: 6px; }
+    .toggle button { height: 30px; padding: 0 12px; border: 0; border-radius: 4px; background: transparent; color: var(--muted);
+        font: 500 12.5px var(--sans); cursor: pointer; }
+    .toggle button[aria-pressed="true"] { background: var(--paper); color: var(--ink); box-shadow: 0 1px 2px rgba(17, 24, 39, 0.12); }
+    input[type="password"] { width: 100%; height: 34px; padding: 0 10px; border: 1px solid var(--rule); border-radius: 5px; font: 13px var(--sans); }
+    input[type="password"]:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+    .check { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--muted); }
+    .drop { display: block; padding: 22px 12px; text-align: center; border: 1.5px dashed var(--rule); border-radius: 8px;
+        background: var(--paper); cursor: pointer; transition: border-color 0.15s, background 0.15s; }
+    .drop:hover, .drop.over { border-color: var(--accent); background: var(--bg); }
+    .drop strong { display: block; color: var(--accent); font-weight: 600; font-size: 14px; }
+    .drop span { color: var(--muted); }
+    .drop input { display: none; }
+    body.busy .drop { opacity: 0.6; pointer-events: none; }
+    #status { margin-top: 14px; padding: 10px 12px; border-radius: 6px; border: 1px solid var(--rule-soft); background: var(--paper); display: none; }
+    #status.show { display: block; }
+    #status.bad { border-color: #e6b4b4; background: #fbeeee; color: var(--bad); }
+    #status.good { border-color: #b5dcc1; background: #eef8f1; color: #1d6b35; }
+    .note { margin-top: 16px; color: var(--muted); font-size: 12px; }
+    #preview { margin-top: 12px; overflow: auto; max-height: 50vh; display: none; }
+    #preview table { border-collapse: collapse; font-size: 11.5px; }
+    #preview td { border: 1px solid var(--rule-soft); padding: 3px 6px; vertical-align: top; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>Load case log</h1>
+<div class="sub">Opens Epic's exported log on this computer and puts it on the sheet. Nothing is uploaded.</div>
+
+<div class="field">
+    <span class="label">Put it on</span>
+    <div class="toggle" id="target">
+        <button type="button" data-target="cases" aria-pressed="true">Cases</button>
+        <button type="button" data-target="delnor" aria-pressed="false">Delnor cases</button>
+    </div>
+</div>
+
+<div class="field">
+    <label class="label" for="password">Export password</label>
+    <input type="password" id="password" autocomplete="off" spellcheck="false">
+    <label class="check"><input type="checkbox" id="remember" checked> Remember on this computer</label>
+</div>
+
+<label class="drop" id="drop">
+    <strong>Choose the case log…</strong>
+    <span>or drop the .xlsx file here</span>
+    <input type="file" id="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+</label>
+
+<div id="status" role="status"></div>
+<div id="preview"></div>
+
+<div class="note" id="note">Then click <b>Split cases</b> (or <b>Split Delnor</b>) on the sheet as usual.</div>
+
+<script>
+(function () {
+    'use strict';
+    // Split Delnor reads the list from A2 and checks this label at A1
+    // (PASTE_LABEL in tools/excel/split-delnor.ts): keep them the same.
+    const TARGETS = {
+        cases: { sheet: 'Cases', start: 'A1', label: null, create: false, button: 'Split cases' },
+        delnor: { sheet: 'Delnor cases', start: 'A2', label: 'Paste the Delnor case list at A2, below this line.', create: true, button: 'Split Delnor' },
+    };
+    const KEY_PW = 'caselog.password', KEY_TARGET = 'caselog.target';
+    const $ = id => document.getElementById(id);
+    const store = {
+        get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+        set(k, v) { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { /* private mode */ } },
+    };
+    let inExcel = false, target = store.get(KEY_TARGET) === 'delnor' ? 'delnor' : 'cases';
+
+    function status(text, kind) {
+        const s = $('status');
+        s.textContent = text;
+        s.className = 'show' + (kind ? ' ' + kind : '');
+    }
+    function showTarget() {
+        document.querySelectorAll('#target button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.target === target)));
+        $('note').innerHTML = 'Then click <b>' + TARGETS[target].button + '</b> on the sheet as usual.';
+    }
+
+    $('password').value = store.get(KEY_PW) || '';
+    $('remember').checked = store.get(KEY_PW) !== null || !store.get('caselog.forget');
+    showTarget();
+    document.querySelectorAll('#target button').forEach(b => b.addEventListener('click', () => {
+        target = b.dataset.target;
+        store.set(KEY_TARGET, target);
+        showTarget();
+    }));
+    $('remember').addEventListener('change', () => {
+        if ($('remember').checked) { store.set('caselog.forget', null); if ($('password').value) store.set(KEY_PW, $('password').value); }
+        else { store.set(KEY_PW, null); store.set('caselog.forget', '1'); }
+    });
+
+    async function putOnSheet(rows, t) {
+        await Excel.run(async ctx => {
+            let ws = ctx.workbook.worksheets.getItemOrNullObject(t.sheet);
+            await ctx.sync();
+            if (ws.isNullObject) {
+                if (!t.create) throw new CaseLog.LogError('This workbook has no "' + t.sheet + '" sheet. Open the Case Assignment workbook and try again.');
+                ws = ctx.workbook.worksheets.add(t.sheet);
+            }
+            ws.getRange().clear(Excel.ClearApplyTo.contents);
+            if (t.label) ws.getRange('A1').values = [[t.label]];
+            // As text, so every cell stays exactly as Epic's file showed it.
+            const range = ws.getRange(t.start).getResizedRange(rows.length - 1, rows[0].length - 1);
+            range.numberFormat = rows.map(r => r.map(() => '@'));
+            range.values = rows;
+            ws.activate();
+            ws.getRange(t.start).select();
+            await ctx.sync();
+        });
+    }
+
+    function preview(rows) {
+        const p = $('preview');
+        const table = document.createElement('table');
+        rows.slice(0, 30).forEach(r => {
+            const tr = table.insertRow();
+            r.forEach(c => { tr.insertCell().textContent = c; });
+        });
+        p.replaceChildren(table);
+        p.style.display = 'block';
+    }
+
+    async function load(file) {
+        if (!file) return;
+        const t = TARGETS[target], pw = $('password').value;
+        document.body.classList.add('busy');
+        $('preview').style.display = 'none';
+        try {
+            if (!/\.xlsx$/i.test(file.name)) throw new CaseLog.LogError('That isn\'t an .xlsx file. Choose the log Epic exported.');
+            status('Unlocking ' + file.name + '…');
+            const log = await CaseLog.read(await file.arrayBuffer(), pw);
+            if ($('remember').checked && pw) store.set(KEY_PW, pw);
+            const n = log.rows.length;
+            if (!inExcel) {
+                status('Read ' + n + ' rows. Not running inside Excel, so nothing was put on a sheet; here is what would be.', 'good');
+                preview(log.rows);
+                return;
+            }
+            status('Putting ' + n + ' rows on ' + t.sheet + '…');
+            await putOnSheet(log.rows, t);
+            status(n + ' rows from ' + file.name + ' are on ' + t.sheet + '. Now click ' + t.button + '.', 'good');
+        } catch (e) {
+            const known = e instanceof CaseLog.LogError;
+            status(known ? e.message : 'Something went wrong: ' + (e && e.message ? e.message : e), 'bad');
+            if (!known) console.error(e);
+        } finally {
+            document.body.classList.remove('busy');
+            $('file').value = '';
+        }
+    }
+
+    $('file').addEventListener('change', () => load($('file').files[0]));
+    const drop = $('drop');
+    ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+    ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+    drop.addEventListener('drop', e => load(e.dataTransfer.files[0]));
+    // Dropped anywhere else, the browser would open the file in the pane.
+    ['dragover', 'drop'].forEach(ev => window.addEventListener(ev, e => e.preventDefault()));
+
+    if (window.Office) Office.onReady(info => { inExcel = !!(info && info.host === Office.HostType.Excel); });
+})();
+</script>
+</body>
+</html>

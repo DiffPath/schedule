@@ -332,6 +332,12 @@ class Splitter {
         if (cols.proto < 0 && cols.charge < 0) throw new Error('No specimen or charge column found in the pasted list.');
         const fnaType = this.matchType('fna'), cellBlockType = this.matchType('cell block');
         const fnaCbMin = fnaType && cellBlockType && fnaType !== cellBlockType ? this.day.settings.fnaCellBlockMinutes : 0;
+        // A plain lymph node that is the case's only specimen is an excision
+        // biopsy and gets worked up (2026: median 8 IHC; with a resection, 0),
+        // so it is priced as the "Lymph node, on its own" type when the app
+        // has one (the director, Dec 2026).
+        const nodeType = this.matchType('lymph node'), loneNodeType = this.matchType('lymph node on its own');
+        const loneNode = nodeType && loneNodeType && nodeType !== loneNodeType ? loneNodeType : null;
 
         interface Group { key: string; id: string; cat: string; parts: Part[]; slides: number | null; users: string[]; }
         const groups = new Map<string, Group>();
@@ -361,8 +367,13 @@ class Splitter {
             };
             g.parts.forEach(pt => {
                 pt.type = pt.code && (this.stainRe.test(pt.code) || this.addonRe.test(pt.code)) ? null : this.matchType(pt.name);
-                pt.minutes = this.partMinutes(pt);
             });
+            // Nothing else on the case but plain nodes (and 0-minute lines such as blocks).
+            const specimens = g.parts.filter(pt => !!pt.type && Number((pt.type as CaseType).minutes) > 0);
+            if (loneNode && specimens.length && specimens.every(pt => pt.type === nodeType)) {
+                specimens.forEach(pt => { pt.type = loneNode; });
+            }
+            g.parts.forEach(pt => { pt.minutes = this.partMinutes(pt); });
             this.firstOncePerType(g.parts);
             g.parts.forEach(pt => {
                 acc.minutes += pt.minutes;

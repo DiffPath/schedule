@@ -63,7 +63,7 @@
 // cases won't. Needle core is set to 3 from those cut without them. A case with the typical
 // count keeps the G107 minutes; see cdSlideFactor(). Bone marrows have none
 // and aren't adjusted.
-const CD_SEED_VERSION = 12;
+const CD_SEED_VERSION = 13;
 const CD_STARTER_TYPES = [
     // Readers are matched by name when the starter list is written;
     // services are [serviceId, 1 = first choice | 2 = backup].
@@ -89,8 +89,23 @@ const CD_STARTER_TYPES = [
         basis: 'Needle core biopsy 3 pts (11–20 min) per container' },
     { name: 'Lymph node', match: 'lymph node', minutes: 15, addMinutes: 8, slides: 3,
         basis: 'Lymph node, H&E + levels 3 pts (11–20 min); billed 88305' },
-    { name: 'Sentinel node / dissection / lymphoma', match: 'sentinel node; sentinel lymph node; lymph node dissection; lymph node for lymphoma', minutes: 25, addMinutes: 8, slides: 7,
-        basis: 'Sentinel node, node dissection or ?lymphoma 5 pts (21–30 min); billed 88307' },
+    // A plain lymph node that is its case's only specimen (an excision
+    // biopsy): the workbook prices it as this type, not "Lymph node", which
+    // is mostly nodes sent with a resection (the director, Dec 2026). In the
+    // 2026 report 15 such cases had a median of 8 IHC stains (with a
+    // resection, 0). G107 App. 3: excision node 3 pts, + IHC work-up → 5 pts.
+    // The match phrase is the workbook's key; Epic never sends it.
+    { name: 'Lymph node, on its own', match: 'lymph node on its own', minutes: 25, addMinutes: 8, slides: 3,
+        basis: 'Lymph node excision with IHC work-up 5 pts (21–30 min); billed 88305' },
+    { name: 'Sentinel node / dissection', match: 'sentinel node; sentinel lymph node; lymph node dissection', minutes: 25, addMinutes: 8, slides: 7,
+        basis: 'Sentinel node (levels + IHC) or node dissection 5 pts (21–30 min); billed 88307' },
+    // A node sent for lymphoma is a far bigger work-up than a sentinel node
+    // (the director, Dec 2026): in the 2026 report every node-only one had
+    // an IHC panel (median 10 stains). G107 App. 3: lymph node ?lymphoma
+    // 8 pts (31–50 min), + 5 for an extended work-up; a further node in the
+    // same case at a plain node's band. Typical H&E slides from 13 cases.
+    { name: 'Lymph node, lymphoma workup', match: 'lymph node for lymphoma; lymphoma workup; lymphoma work-up; lymphoma work up', minutes: 40, addMinutes: 15, slides: 8,
+        basis: 'Lymph node ?lymphoma 8 pts (31–50 min), +5 pts if extended work-up; billed 88307' },
     { name: 'Placenta', match: 'placenta', minutes: 15, addMinutes: 15, slides: 4.5,
         basis: 'Placenta 3 pts (11–20 min)' },
     { name: 'Bladder TURBT', match: 'transurethral resection; turbt', minutes: 15, addMinutes: 8, slides: 4.5,
@@ -305,6 +320,8 @@ const CD_ADDED_TYPES = {
     // A list that only now gains Ovary / adnexa (from 6) also needs its other half.
     9: ['Ovary + tube / ovarian cyst'],
     11: ['Fallopian tube, ectopic'],
+    // Lists that never had the combined row (split at v9 under its new name).
+    13: ['Lymph node, lymphoma workup', 'Lymph node, on its own'],
     10: ['Thymus', 'Parotid gland', 'Turbinates / sinus curettage', 'Pharynx', 'Tenosynovium', 'Hydrocele', 'Testis biopsy', 'Abdominoplasty', 'Cheek / plantar wart', 'Retroperitoneal mass'],
 };
 // Types split in two (seed version 9, from the 2026 AP report: the halves
@@ -317,7 +334,7 @@ const CD_ADDED_TYPES = {
 // row carries one billing code.
 const CD_SPLITS = [
     { v: 9, from: 'Colon resection', keep: 'Colon resection', add: ['Colon resection, malignant'], was: { minutes: 15, addMinutes: 8, slides: 11.5 } },
-    { v: 9, from: 'Sentinel / lymph node', keep: 'Lymph node', add: ['Sentinel node / dissection / lymphoma'], was: { minutes: 15, addMinutes: 8, slides: 3.5 } },
+    { v: 9, from: 'Sentinel / lymph node', keep: 'Lymph node', add: ['Sentinel node / dissection'], was: { minutes: 15, addMinutes: 8, slides: 3.5 } },
     { v: 9, from: 'Nasal contents / septum', keep: 'Nasal contents', add: ['Nasal septum'], was: { minutes: 3, addMinutes: 3, slides: 1 } },
     { v: 9, from: 'Ovary / adnexa', keep: 'Ovary / adnexa', add: ['Ovary + tube / ovarian cyst'], was: { minutes: 8, addMinutes: 8, slides: 4 } },
     { v: 10, from: 'Mediastinum / thymus', keep: 'Mediastinum', add: ['Thymus'], was: { minutes: 15, addMinutes: 8, slides: 7.5 } },
@@ -330,6 +347,8 @@ const CD_SPLITS = [
     { v: 10, from: 'Resection for tumor, other', keep: 'Resection for tumor, other', add: ['Retroperitoneal mass'], was: { minutes: 40, addMinutes: 10, slides: 23.5 } },
     // v11: ectopics bill 88305 (CPT Level IV), sterilizations 88302 (Level II).
     { v: 11, from: 'Fallopian tubes', keep: 'Fallopian tubes', add: ['Fallopian tube, ectopic'], was: { minutes: 3, addMinutes: 3, slides: 3 } },
+    // v13: lymphoma work-ups out of sentinel nodes (the director, Dec 2026).
+    { v: 13, from: 'Sentinel node / dissection / lymphoma', keep: 'Sentinel node / dissection', add: ['Lymph node, lymphoma workup'], was: { minutes: 25, addMinutes: 8, slides: 7 } },
 ];
 // Starter codes changed after they were seeded: [version, type, old, new] —
 // a row still showing the old codes gets the new ones.
@@ -468,7 +487,9 @@ const CD_TYPE_CODES = {
     Hydrocele: '88302',
     'Testis biopsy': '88305',
     'Lymph node': '88305',
-    'Sentinel node / dissection / lymphoma': '88307',
+    'Sentinel node / dissection': '88307',
+    'Lymph node, lymphoma workup': '88307',
+    'Lymph node, on its own': '88305',
     'Ethmoid / nose biopsy': '88305',
     'Turbinates / sinus curettage': '88304',
     'Skin / soft tissue, named site': '88304',

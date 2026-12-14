@@ -49,6 +49,9 @@ who's working, their services and the case types, and receives each pathologist'
   stretch first, then the piece of a remaining stretch that best fills the gap. It lands within 5% of the
   quarter (at least 10 minutes), so 25-26% rather than exactly 25%; when fewer ticked cases come in than a
   quarter, Delnor gets all of them.
+- A plain "Lymph node" that is the only specimen on its case (an excision biopsy, usually worked up) is
+  priced as the app's **Lymph node, on its own** case type, not **Lymph node** (mostly nodes sent with a
+  resection). Edit its minutes on Cases -> Case types in the app; without that type, lone nodes price as before.
 - Assignments can't be changed by hand: the split is final. Pasting the same list again gives the same
   split and replaces its record rather than counting it twice.
 - If a script does nothing at all, connect to the hospital VPN and try again (the network can block Excel's script runner).

@@ -33,6 +33,22 @@ who's working, their services and the case types, and receives each pathologist'
 - Export Epic's case log, then either Home → **Load case log** → choose the file, or open it and paste
   it at `Cases!A1`. Click **Split cases**, then assign in Epic from **Assignments** ("Typed in Epic" is
   the name to enter).
+- Cases Epic already shows assigned (the log's **Assigned Users** column, typically frozens and EBUS) keep
+  that pathologist: the Staff Pathologist line if there is one, otherwise the pathologist on the case (the
+  Intraoperative Consultant). Their minutes count toward that person's even day, so everyone else's share
+  evens out around them. The Note says "Already assigned in Epic". If that pathologist isn't working that
+  day, the case stays theirs but is left out of the split and out of the record.
+- Neighbouring cases are kept together: once the rules above (Epic's assignments, services, who may read
+  what, Delnor's quarter) have had their say, the cases left open are arranged in runs down the list, one
+  person per run, so assigning in Epic goes person by person. It may leave someone up to 5% of their day
+  (at least 10 minutes) further from even than a plain split would; Delnor's pathologists stay within Split
+  Delnor's 10% (at least 0.75 RVU) of even work RVUs. On the sample logs this cut the changes of person down
+  the list from 50-70 to 10-15 (15-25 on Delnor days). Minutes stay even; case counts can differ more.
+  To change the allowance, edit `RUN_TOL` / `RUN_TOL_MIN` (and `RUN_TOL_RVU*` for Delnor) at the top of the script.
+- Delnor's quarter is made of neighbours too: whole stretches of adjacent Delnor-ticked cases, the biggest
+  stretch first, then the piece of a remaining stretch that best fills the gap. It lands within 5% of the
+  quarter (at least 10 minutes), so 25-26% rather than exactly 25%; when fewer ticked cases come in than a
+  quarter, Delnor gets all of them.
 - Assignments can't be changed by hand: the split is final. Pasting the same list again gives the same
   split and replaces its record rather than counting it twice.
 - If a script does nothing at all, connect to the hospital VPN and try again (the network can block Excel's script runner).

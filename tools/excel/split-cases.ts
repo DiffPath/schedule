@@ -19,6 +19,12 @@
 // same list pasted again gives the same split and replaces its record
 // instead of counting it twice.
 //
+// A case Epic already shows assigned (Assigned Users - frozens and EBUS,
+// read by whoever did them) keeps that pathologist. Its minutes count in
+// their day, so the rest of the list evens out around it. If they aren't
+// working that day it stays theirs but is left out of the split and the
+// record. (The director, Dec 2026.)
+//
 // The rules are the app's (case-distribution.js), ported line for line:
 // cdBuildCases, cdDistribute, cdDealDelnor, cdTotals. Change both together.
 
@@ -56,8 +62,28 @@ interface SplitCase {
     minutes: number; label: string; detail: string;
     readers: Set<string> | null; services: Set<string>[] | null; delnorOK: boolean;
     assigned: string | null; note: string; shared: string;
+    preset: Preset | null;
 }
-interface Cols { id: number; proto: number; charge: number; cat: number; slides: number; }
+// Who Epic already shows on the case: a working team member (id), or
+// someone who isn't working that day (id null; kept, left out of the split).
+interface Preset { id: string | null; short: string; epic: string; }
+interface EpicUser { last: string; first: string; role: string; }
+// The cases keepTogether may move, among whom, and how even it must stay.
+interface RunPlan {
+    free: SplitCase[];
+    eligible: Map<SplitCase, string[]>;
+    people: string[];
+    weight: (c: SplitCase) => number;
+    base: { [id: string]: number };     // load before any case (the carry)
+    target: { [id: string]: number };   // an even day
+    tol: { [id: string]: number };      // how far from it runs may leave someone
+}
+// Neighbours together may leave someone this much further from an even
+// day than the plain split did: 5% of their day (at least 10 minutes);
+// Delnor's people, Split Delnor's 10% of an even share (at least 0.75 RVU).
+const RUN_TOL = 0.05, RUN_TOL_MIN = 10;
+const RUN_TOL_RVU = 0.10, RUN_TOL_RVU_MIN = 0.75;
+interface Cols { id: number; proto: number; charge: number; cat: number; slides: number; assigned: number; }
 interface Totals { minutes: { [id: string]: number }; expected: { [id: string]: number }; cases: { [id: string]: number }; }
 
 // -- The rules (pure: no Excel) ------------------------------------------
@@ -166,7 +192,8 @@ class Splitter {
         const proto = pick(/protocol|specimen|part|procedure|description/i, null);
         const cat = pick(/case\s*type|category/i, null);
         const slides = pick(/slide/i, null);
-        return { id, proto, charge, cat, slides };
+        const assigned = pick(/assigned|pathologist|\buser/i, null);
+        return { id, proto, charge, cat, slides, assigned };
     }
 
     // -- Minutes --
@@ -251,6 +278,50 @@ class Splitter {
         return parts;
     }
 
+    // -- Already assigned in Epic --
+    // Epic's Assigned Users lines read "Last, First M., MD (Role)".
+    epicUser(line: string): EpicUser {
+        const m = line.match(/\(([^)]*)\)\s*$/);
+        const role = m ? m[1].trim() : '';
+        const bare = line.replace(/\([^)]*\)\s*$/, '').trim();
+        const bits = bare.split(',').map(x => x.trim());
+        if (bits.length > 1) return { last: bits[0], first: bits[1].split(' ')[0] || '', role };
+        const words = bare.split(/\s+/).filter(x => x.length > 0);
+        return { last: words.length ? words[words.length - 1] : '', first: words.length > 1 ? words[0] : '', role };
+    }
+    lastName(name: string): string {
+        const words = String(name || '').replace(/^Dr\.?\s*/i, '').trim().split(/\s+/);
+        return words[words.length - 1] || '';
+    }
+    // The working team member a line names: by last name (or what's typed
+    // in Epic for them), then first name if two share it.
+    teamMember(u: EpicUser): TeamMember | null {
+        const key = this.norm(u.last);
+        if (!key) return null;
+        let hits = this.day.team.filter(w => this.norm(String(w.epic || '').split(',')[0]) === key || this.norm(this.lastName(w.name)) === key);
+        if (hits.length > 1 && u.first) {
+            const f = this.norm(u.first);
+            const byFirst = hits.filter(w => this.norm(w.name).split(' ').indexOf(f) >= 0);
+            if (byFirst.length) hits = byFirst;
+        }
+        return hits.length ? hits[0] : null;
+    }
+    // A Staff Pathologist line says whose case it is. Without one, the
+    // pathologist on another line (say the Intraoperative Consultant who did
+    // the frozen); a working one first. Lines for other roles are ignored.
+    presetOf(lines: string[]): Preset | null {
+        const users = lines.map(l => this.epicUser(l)).filter(u => u.last.length > 0);
+        const staff = users.filter(u => /staff pathologist/i.test(u.role));
+        const pool = staff.length ? staff : users.filter(u => !u.role || /patholog|consult/i.test(u.role));
+        for (let i = 0; i < pool.length; i++) {
+            const w = this.teamMember(pool[i]);
+            if (w) return { id: w.id, short: w.short, epic: w.epic };
+        }
+        return pool.length ? { id: null, short: 'Dr. ' + pool[0].last, epic: pool[0].last } : null;
+    }
+    // Already assigned to someone not working that day: not in the split.
+    outside(c: SplitCase): boolean { return !!c.preset && c.preset.id === null; }
+
     // -- Rows -> cases (cdBuildCases) --
     build(rawRows: string[][]): void {
         const rows = this.dropTitleRows(this.cleanRows(rawRows));
@@ -262,16 +333,19 @@ class Splitter {
         const fnaType = this.matchType('fna'), cellBlockType = this.matchType('cell block');
         const fnaCbMin = fnaType && cellBlockType && fnaType !== cellBlockType ? this.day.settings.fnaCellBlockMinutes : 0;
 
-        interface Group { key: string; id: string; cat: string; parts: Part[]; slides: number | null; }
+        interface Group { key: string; id: string; cat: string; parts: Part[]; slides: number | null; users: string[]; }
         const groups = new Map<string, Group>();
         (hasHeader ? rows.slice(1) : rows).forEach((r, i) => {
             const id = cols.id >= 0 ? r[cols.id].split('\n')[0] : '';
             const key = id ? 'id:' + id.toUpperCase() : 'row:' + i;
-            if (!groups.has(key)) groups.set(key, { key, id: id || '', cat: '', parts: [], slides: null });
+            if (!groups.has(key)) groups.set(key, { key, id: id || '', cat: '', parts: [], slides: null, users: [] });
             const g = groups.get(key) as Group;
             if (cols.cat >= 0 && r[cols.cat] && !g.cat) g.cat = r[cols.cat].replace(/\n/g, ' ');
             const s = cols.slides >= 0 ? this.slideCount(r[cols.slides]) : null;
             if (s !== null) g.slides = Math.max(g.slides || 0, s);
+            if (cols.assigned >= 0 && r[cols.assigned]) {
+                r[cols.assigned].split('\n').map(l => l.trim()).forEach(l => { if (l && g.users.indexOf(l) < 0) g.users.push(l); });
+            }
             this.rowParts(r, cols).forEach(pt => g.parts.push(pt));
         });
 
@@ -328,6 +402,7 @@ class Splitter {
                 readers, services,
                 delnorOK: timed.length > 0 && timed.every(pt => !!pt.type && pt.type.delnor),
                 assigned: null, note: '', shared: '',
+                preset: this.presetOf(g.users),
             });
         });
         this.cases.forEach((c, i) => { c.seq = i + 1; });
@@ -359,7 +434,10 @@ class Splitter {
         const bal = this.day.balances || {};
         const load: { [id: string]: number } = {};
         working.forEach(w => { load[w.id] = w.delnor || w.locum ? 0 : k.carry * (bal[w.id] || 0); });
+        const carry: { [id: string]: number } = {};
+        working.forEach(w => { carry[w.id] = load[w.id]; });
         const ours = working.filter(w => !w.delnor), delnor = working.filter(w => w.delnor);
+        const picked: SplitCase[] = [];
 
         const readersOf = (c: SplitCase): TeamMember[] => {
             const el = ours.filter(w => !c.readers || c.readers.has(w.id));
@@ -386,22 +464,26 @@ class Splitter {
 
         this.cases.forEach(c => { c.note = ''; c.shared = ''; c.assigned = null; });
 
+        // Already assigned in Epic: theirs, and in their day's minutes.
+        const byId: { [id: string]: TeamMember } = {};
+        working.forEach(w => { byId[w.id] = w; });
+        this.cases.forEach(c => {
+            const p = c.preset;
+            if (!p) return;
+            if (p.id !== null && byId[p.id]) { give(c, byId[p.id]); c.note = 'Already assigned in Epic'; }
+            else c.note = 'Already assigned in Epic to ' + p.short + ', not working today - left out of the split';
+        });
+
         if (delnor.length) {
-            const target = this.cases.reduce((t, c) => t + c.minutes, 0) * k.delnorFraction;
-            let have = delnor.reduce((t, w) => t + load[w.id], 0);
-            const picked: SplitCase[] = [];
-            this.cases.filter(c => c.delnorOK)
-                .sort((a, b) => b.minutes - a.minutes || a.seq - b.seq)
-                .forEach(c => {
-                    if (have >= target || have + c.minutes / 2 > target) return;
-                    picked.push(c);
-                    have += c.minutes;
-                });
-            this.dealDelnor(picked, delnor).forEach(pair => give(pair.c, pair.w));
+            const target = this.cases.filter(c => !this.outside(c)).reduce((t, c) => t + c.minutes, 0) * k.delnorFraction;
+            const have = delnor.reduce((t, w) => t + load[w.id], 0);
+            this.pickDelnor(target, have).forEach(c => picked.push(c));
+            const base = delnor.map(w => this.cases.filter(c => c.assigned === w.id).reduce((s, c) => s + this.caseRvu(c), 0));
+            this.dealDelnor(picked, delnor, base).forEach(pair => give(pair.c, pair.w));
         }
 
         interface Todo { c: SplitCase; el: TeamMember[]; svc: OnSvc | null; }
-        const todo: Todo[] = this.cases.filter(c => c.assigned === null)
+        const todo: Todo[] = this.cases.filter(c => c.assigned === null && !c.preset)
             .map(c => { const el = readersOf(c); return { c, el, svc: onService(c, el) }; });
 
         const shareSum = ours.reduce((s, w) => s + w.share, 0);
@@ -415,9 +497,214 @@ class Splitter {
             else t.c.shared = w.short + ' (' + this.svcNames(svc.svc) + ') already had a full day - shared';
         });
 
-        todo.filter(t => t.c.assigned === null && t.el.length > 0)
+        const open = todo.filter(t => t.c.assigned === null && t.el.length > 0);
+        open.slice()
             .sort((a, b) => (a.el.length - b.el.length) || (b.c.minutes - a.c.minutes))
             .forEach(t => give(t.c, lowest(t.el, t.c)));
+
+        // Neighbours together: ours by minutes, around an even day...
+        const oursOpen = open.filter(t => !t.el[0].delnor);
+        if (oursOpen.length && ours.length > 1) {
+            const target: { [id: string]: number } = {}, tol: { [id: string]: number } = {};
+            ours.forEach(w => {
+                target[w.id] = evenDay * w.share;
+                tol[w.id] = Math.max(RUN_TOL_MIN, RUN_TOL * evenDay * w.share);
+            });
+            const eligible = new Map<SplitCase, string[]>();
+            oursOpen.forEach(t => eligible.set(t.c, t.el.map(w => w.id)));
+            this.keepTogether({
+                free: oursOpen.map(t => t.c), eligible, people: ours.map(w => w.id),
+                weight: (c: SplitCase) => c.minutes, base: carry, target, tol,
+            });
+        }
+        // ...and Delnor's quarter by work RVUs, as even as Split Delnor keeps them.
+        const dealt = picked.filter(c => !c.preset);
+        if (dealt.length && delnor.length > 1) {
+            const ids = delnor.map(w => w.id);
+            const rvuTotal = this.cases.filter(c => c.assigned !== null && ids.indexOf(c.assigned) >= 0)
+                .reduce((s, c) => s + this.caseRvu(c), 0);
+            const target: { [id: string]: number } = {}, tol: { [id: string]: number } = {}, zero: { [id: string]: number } = {};
+            ids.forEach(id => {
+                target[id] = rvuTotal / ids.length;
+                tol[id] = Math.max(RUN_TOL_RVU_MIN, RUN_TOL_RVU * target[id]);
+                zero[id] = 0;
+            });
+            const eligible = new Map<SplitCase, string[]>();
+            dealt.forEach(c => eligible.set(c, ids));
+            this.keepTogether({
+                free: dealt, eligible, people: ids,
+                weight: (c: SplitCase) => this.caseRvu(c), base: zero, target, tol,
+            });
+        }
+    }
+
+    // -- Which cases make Delnor's quarter: neighbours first (the director,
+    // Dec 2026; it was largest first) --
+    // Delnor may take a case only if all its timed specimens are ticked
+    // types, so the list holds stretches of such cases side by side. Whole
+    // stretches go first, the biggest first, while they fit (target + tol);
+    // then, while Delnor is short by more than tol, the run of neighbours
+    // in what's left that brings it closest. Fewest stretches, so ours keep
+    // longer runs too.
+    pickDelnor(target: number, have: number): SplitCase[] {
+        const tol = Math.max(RUN_TOL_MIN, RUN_TOL * target);
+        const ok = this.cases.map(c => c.delnorOK && !c.preset);
+        const taken = this.cases.map(() => false);
+        const stretches = (): number[][] => {
+            const out: number[][] = [];
+            let cur: number[] = [];
+            ok.forEach((y, i) => {
+                if (y && !taken[i]) cur.push(i);
+                else if (cur.length) { out.push(cur); cur = []; }
+            });
+            if (cur.length) out.push(cur);
+            return out;
+        };
+        const mins = (ix: number[]) => ix.reduce((s, i) => s + this.cases[i].minutes, 0);
+        stretches()
+            .map(ix => ({ ix, m: mins(ix) }))
+            .sort((a, b) => b.m - a.m || a.ix[0] - b.ix[0])
+            .forEach(s => {
+                if (have + s.m > target + tol) return;
+                s.ix.forEach(i => { taken[i] = true; });
+                have += s.m;
+            });
+        for (let round = 0; round < 50 && target - have > tol; round++) {
+            let best: number[] | null = null, bestGap = Math.abs(target - have);
+            stretches().forEach(ix => {
+                for (let a = 0; a < ix.length; a++) {
+                    let m = 0;
+                    for (let b = a; b < ix.length; b++) {
+                        m += this.cases[ix[b]].minutes;
+                        const gap = Math.abs(target - have - m);
+                        if (gap < bestGap - 1e-9) { bestGap = gap; best = ix.slice(a, b + 1); }
+                    }
+                }
+            });
+            const pick = best as number[] | null;
+            if (!pick) break;
+            pick.forEach(i => { taken[i] = true; });
+            have += mins(pick);
+        }
+        return this.cases.filter((_c, i) => taken[i]);
+    }
+
+    // -- Neighbours together (the director, Dec 2026) --
+    // Epic's list is assigned in order, and neighbouring cases often belong
+    // together, so the cases the rules left open (not assigned in Epic, not
+    // routed to a service, not moved between ours and Delnor) are rearranged
+    // into runs of one person, in list order: each only to someone allowed
+    // to read it, and no one ends more than `tol` further from an even day
+    // than the plain split left them. Among arrangements within that: the
+    // fewest changes of person down the list, then the most even.
+    keepTogether(plan: RunPlan): void {
+        const n = this.cases.length;
+        const pos = new Map<SplitCase, number>();
+        this.cases.forEach((c, i) => pos.set(c, i));
+        const at = plan.free.map(c => pos.get(c) as number).sort((a, b) => a - b);
+        const free = at.map(i => this.cases[i]);
+        const elig = free.map(c => plan.eligible.get(c) as string[]);
+        const inPlan: { [id: string]: boolean } = {};
+        plan.people.forEach(id => { inPlan[id] = true; });
+        const wt = this.cases.map(c => plan.weight(c));
+
+        // Who has each case, as a token; anyone outside this plan is fixed.
+        const who = this.cases.map((c, i) => c.assigned !== null ? c.assigned : c.preset ? 'x:' + c.preset.short : '#' + i);
+        const loads = (tok: string[]): { [id: string]: number } => {
+            const l: { [id: string]: number } = {};
+            plan.people.forEach(id => { l[id] = plan.base[id] || 0; });
+            tok.forEach((id, i) => { if (inPlan[id]) l[id] += wt[i]; });
+            return l;
+        };
+        const start = loads(who);
+        const allow: { [id: string]: number } = {};
+        plan.people.forEach(id => { allow[id] = Math.max(plan.tol[id], Math.abs(start[id] - plan.target[id])) + 1e-6; });
+        const over = (id: string, l: number) => Math.max(0, Math.abs(l - plan.target[id]) - allow[id]);
+        const dev = (id: string, l: number) => (l - plan.target[id]) * (l - plan.target[id]);
+        const switches = (tok: string[]) => tok.reduce((s, id, i) => s + (i > 0 && tok[i - 1] !== id ? 1 : 0), 0);
+        const score = (tok: string[]): number[] => {
+            const l = loads(tok);
+            return [plan.people.reduce((s, id) => s + over(id, l[id]), 0), switches(tok), plan.people.reduce((s, id) => s + dev(id, l[id]), 0)];
+        };
+        const better = (a: number[], b: number[]) => a[0] < b[0] - 1e-9
+            || (Math.abs(a[0] - b[0]) <= 1e-9 && (a[1] < b[1] || (a[1] === b[1] && a[2] < b[2] - 1e-6)));
+
+        // Moves: one case to another person, or two cases trading people.
+        // Taken while they improve the score, scoring only what they touch.
+        const polish = (tok: string[]): void => {
+            const l = loads(tok);
+            const edges = (ks: number[]) => {
+                let s = 0;
+                const seen: { [k: number]: boolean } = {};
+                ks.forEach(k => {
+                    [k - 1, k].forEach(e => {
+                        if (e < 0 || e >= n - 1 || seen[e]) return;
+                        seen[e] = true;
+                        if (tok[e] !== tok[e + 1]) s++;
+                    });
+                });
+                return s;
+            };
+            const local = (ids: string[], ks: number[]): number[] => [
+                ids.reduce((s, id) => s + over(id, l[id]), 0), edges(ks), ids.reduce((s, id) => s + dev(id, l[id]), 0)];
+            const set = (i: number, id: string) => { l[tok[i]] -= wt[i]; tok[i] = id; l[id] += wt[i]; };
+            for (let pass = 0; pass < 100; pass++) {
+                let moved = false;
+                for (let a = 0; a < at.length; a++) {
+                    const i = at[a], from = tok[i];
+                    elig[a].forEach(to => {
+                        if (to === tok[i]) return;
+                        const cur = tok[i], ids = [cur, to];
+                        const before = local(ids, [i]);
+                        set(i, to);
+                        if (better(local(ids, [i]), before)) moved = true;
+                        else set(i, cur);
+                    });
+                    for (let b = a + 1; b < at.length; b++) {
+                        const j = at[b], x = tok[at[a]], y = tok[j];
+                        if (x === y || elig[a].indexOf(y) < 0 || elig[b].indexOf(x) < 0) continue;
+                        const ids = [x, y], ks = [at[a], j];
+                        const before = local(ids, ks);
+                        set(at[a], y); set(j, x);
+                        if (better(local(ids, ks), before)) moved = true;
+                        else { set(j, y); set(at[a], x); }
+                    }
+                    if (tok[i] !== from) moved = true;
+                }
+                if (!moved) break;
+            }
+        };
+
+        // Two starts: the plain split, and runs laid down in list order
+        // (keep the previous case's person while their day has room; else
+        // the next case's; else whoever has the most room left, room for
+        // cases only some may read held back). The better one is kept.
+        const plain = who.slice();
+        polish(plain);
+        const runs = who.slice();
+        at.forEach(i => { runs[i] = ''; });
+        const room = loads(runs);
+        plan.people.forEach(id => { room[id] = plan.target[id] - room[id]; });
+        const held: { [id: string]: number } = {};
+        plan.people.forEach(id => { held[id] = 0; });
+        const narrow = (a: number) => elig[a].length < plan.people.length;
+        at.forEach((i, a) => { if (narrow(a)) elig[a].forEach(id => { held[id] += wt[i] / elig[a].length; }); });
+        at.forEach((i, a) => {
+            if (narrow(a)) elig[a].forEach(id => { held[id] -= wt[i] / elig[a].length; });
+            const fits = (id: string) => elig[a].indexOf(id) >= 0 && room[id] - held[id] - wt[i] / 2 >= 0;
+            const prev = i > 0 ? runs[i - 1] : '', next = i < n - 1 ? runs[i + 1] : '';
+            let pick = fits(prev) ? prev : fits(next) ? next : '';
+            if (!pick) {
+                pick = elig[a].reduce((best, id) => (room[id] - held[id]) / (plan.target[id] || 1)
+                    > (room[best] - held[best]) / (plan.target[best] || 1) + 1e-9 ? id : best);
+            }
+            runs[i] = pick;
+            room[pick] -= wt[i];
+        });
+        polish(runs);
+
+        const best = better(score(runs), score(plain)) ? runs : plain;
+        at.forEach(i => { this.cases[i].assigned = best[i]; });
     }
 
     // -- Delnor's cases among Delnor's pathologists (cdDealDelnor) --
@@ -439,13 +726,13 @@ class Splitter {
         }
         return list;
     }
-    dealDelnor(cases: SplitCase[], people: TeamMember[]): { c: SplitCase; w: TeamMember }[] {
+    // base: each person's RVUs already theirs (cases assigned in Epic).
+    dealDelnor(cases: SplitCase[], people: TeamMember[], base: number[]): { c: SplitCase; w: TeamMember }[] {
         if (!cases.length) return [];
         if (people.length === 1) return cases.map(c => ({ c, w: people[0] }));
         const rvu = new Map<SplitCase, number>();
         cases.forEach(c => rvu.set(c, this.caseRvu(c)));
         const weight = (c: SplitCase) => (rvu.get(c) as number) + 0.01;
-        const base = people.map(() => 0);
         const rand = this.random(this.listSig() + '|' + this.day.date + '|' + people.map(w => w.id).join(','));
         const spread = (xs: number[]) => Math.max(...xs) - Math.min(...xs);
         let best: { score: number[]; mine: SplitCase[][] } | null = null;
@@ -490,7 +777,7 @@ class Splitter {
 
     // Per-person totals for the record (cdTotals / cdRecordedBatch).
     totals(): Totals {
-        const total = this.cases.reduce((s, c) => s + c.minutes, 0);
+        const total = this.cases.filter(c => !this.outside(c)).reduce((s, c) => s + c.minutes, 0);
         const shareSum = this.day.team.reduce((s, w) => s + w.share, 0) || 1;
         const raw: { [id: string]: { minutes: number; cases: number; expected: number } } = {};
         this.day.team.forEach(w => { raw[w.id] = { minutes: 0, cases: 0, expected: total * w.share / shareSum }; });
@@ -567,7 +854,8 @@ async function main(workbook: ExcelScript.Workbook) {
     const rows: (string | number)[][] = [OUT_HEAD.slice()];
     sp.cases.forEach(c => {
         const w = c.assigned !== null ? team[c.assigned] : null;
-        rows.push([c.seq, c.id, w ? w.short : '', w ? w.epic : '', Math.round(c.minutes), c.label,
+        const away = sp.outside(c) ? c.preset : null;
+        rows.push([c.seq, c.id, w ? w.short : away ? away.short : '', w ? w.epic : away ? away.epic : '', Math.round(c.minutes), c.label,
             [c.note, c.shared].filter(x => x.length > 0).join('; ')]);
     });
     out.getRange().clear(ExcelScript.ClearApplyTo.all);
@@ -576,7 +864,8 @@ async function main(workbook: ExcelScript.Workbook) {
     out.getRange('C:C').getDataValidation().clear();    // older versions had a pathologist dropdown here
     out.getRange('A3:G3').getFormat().getFont().setBold(true);
 
-    const unassigned = sp.cases.filter(c => c.assigned === null).length;
+    const unassigned = sp.cases.filter(c => c.assigned === null && !sp.outside(c)).length;
+    const preset = sp.cases.filter(c => !!c.preset).length;
     const oldName = workbook.getNamedItem(OLD_NAME);
     if (oldName) oldName.delete();
     const oldSheet = workbook.getWorksheet(OLD_SHEET);
@@ -607,6 +896,7 @@ async function main(workbook: ExcelScript.Workbook) {
     cases.getRange().clear(ExcelScript.ClearApplyTo.contents);
 
     const status = sp.cases.length + ' cases split for ' + day.date
+        + (preset ? ' (' + preset + ' already assigned in Epic, kept)' : '')
         + (unassigned ? ' - ' + unassigned + ' not assigned (see Note); nothing recorded' : '; recorded')
         + '; ' + new Date().toLocaleTimeString();
     out.getRange('A1').setValue(status);

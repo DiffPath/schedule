@@ -9641,6 +9641,10 @@ body.cd-resizing, body.cd-resizing * { cursor: col-resize !important; user-selec
 .cd-types .cd-trow { min-width: min-content; }
 /* Billing: codes in the mono face (they're codes, not words); RVUs read-only. */
 .cd-trow > .cd-t-codes { font-family: var(--mono); font-size: 12px; }
+/* A type found by a rule rather than by words (the lone lymph node): the rule,
+   read-only, lined up with the editable words in the rows around it. */
+.cd-t-rule { box-sizing: border-box; padding: 0 9px; font-size: 12.5px; color: var(--ink-2); font-style: italic; min-width: 0;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default; align-self: center; }
 .cd-t-rvu { box-sizing: border-box; padding: 0 9px; text-align: left; font-variant-numeric: tabular-nums; font-size: 12.5px; color: var(--ink-2);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default; }
 .cd-thead {
@@ -9662,7 +9666,7 @@ body.cd-resizing, body.cd-resizing * { cursor: col-resize !important; user-selec
     /* Narrow: name, then its words, then First / Each more / Slides under
        their headings, then the services and readers. */
     .cd-trow { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 4px; grid-auto-flow: row dense; }
-    .cd-trow > .cd-t-name, .cd-trow > .cd-t-match { grid-column: 1 / -1; }
+    .cd-trow > .cd-t-name, .cd-trow > .cd-t-match, .cd-trow > .cd-t-rule { grid-column: 1 / -1; }
     .cd-trow > .cd-t-chips:nth-of-type(1) { grid-column: 1 / span 2; }
     .cd-trow > .cd-t-chips:nth-of-type(2) { grid-column: 1 / -1; }
     .cd-trow { grid-template-columns: repeat(3, minmax(0, 1fr)); }

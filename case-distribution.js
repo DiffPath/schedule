@@ -63,7 +63,7 @@
 // cases won't. Needle core is set to 3 from those cut without them. A case with the typical
 // count keeps the G107 minutes; see cdSlideFactor(). Bone marrows have none
 // and aren't adjusted.
-const CD_SEED_VERSION = 13;
+const CD_SEED_VERSION = 14;
 const CD_STARTER_TYPES = [
     // Readers are matched by name when the starter list is written;
     // services are [serviceId, 1 = first choice | 2 = backup].
@@ -87,14 +87,15 @@ const CD_STARTER_TYPES = [
         basis: '1 container 3 pts (11–20 min) · 2–6: 5 pts (21–30) · >6: 8 pts (31–50)' },
     { name: 'Breast core biopsy', match: 'breast core', minutes: 15, addMinutes: 15, slides: 12, services: [['wfh', 1], ['huntley', 2]],
         basis: 'Needle core biopsy 3 pts (11–20 min) per container' },
-    { name: 'Lymph node', match: 'lymph node', minutes: 15, addMinutes: 8, slides: 3,
+    { name: 'Lymph node, with other specimens', match: 'lymph node', minutes: 15, addMinutes: 8, slides: 3,
         basis: 'Lymph node, H&E + levels 3 pts (11–20 min); billed 88305' },
     // A plain lymph node that is its case's only specimen (an excision
-    // biopsy): the workbook prices it as this type, not "Lymph node", which
-    // is mostly nodes sent with a resection (the director, Dec 2026). In the
-    // 2026 report 15 such cases had a median of 8 IHC stains (with a
-    // resection, 0). G107 App. 3: excision node 3 pts, + IHC work-up → 5 pts.
-    // The match phrase is the workbook's key; Epic never sends it.
+    // biopsy): the workbook prices it as this type, not the one above, which
+    // is nodes sent with a resection (the director, Dec 2026). In the 2026
+    // report 15 such cases had a median of 8 IHC stains (with a resection,
+    // 0). G107 App. 3: excision node 3 pts, + IHC work-up → 5 pts.
+    // The match phrase is the workbook's key; Epic never sends it, and the
+    // Case types page shows the rule in its place (CD_LONE_NODE_KEY).
     { name: 'Lymph node, on its own', match: 'lymph node on its own', minutes: 25, addMinutes: 8, slides: 3,
         basis: 'Lymph node excision with IHC work-up 5 pts (21–30 min); billed 88305' },
     { name: 'Sentinel node / dissection', match: 'sentinel node; sentinel lymph node; lymph node dissection', minutes: 25, addMinutes: 8, slides: 7,
@@ -334,7 +335,7 @@ const CD_ADDED_TYPES = {
 // row carries one billing code.
 const CD_SPLITS = [
     { v: 9, from: 'Colon resection', keep: 'Colon resection', add: ['Colon resection, malignant'], was: { minutes: 15, addMinutes: 8, slides: 11.5 } },
-    { v: 9, from: 'Sentinel / lymph node', keep: 'Lymph node', add: ['Sentinel node / dissection'], was: { minutes: 15, addMinutes: 8, slides: 3.5 } },
+    { v: 9, from: 'Sentinel / lymph node', keep: 'Lymph node, with other specimens', add: ['Sentinel node / dissection'], was: { minutes: 15, addMinutes: 8, slides: 3.5 } },
     { v: 9, from: 'Nasal contents / septum', keep: 'Nasal contents', add: ['Nasal septum'], was: { minutes: 3, addMinutes: 3, slides: 1 } },
     { v: 9, from: 'Ovary / adnexa', keep: 'Ovary / adnexa', add: ['Ovary + tube / ovarian cyst'], was: { minutes: 8, addMinutes: 8, slides: 4 } },
     { v: 10, from: 'Mediastinum / thymus', keep: 'Mediastinum', add: ['Thymus'], was: { minutes: 15, addMinutes: 8, slides: 7.5 } },
@@ -352,6 +353,14 @@ const CD_SPLITS = [
 ];
 // Starter codes changed after they were seeded: [version, type, old, new] —
 // a row still showing the old codes gets the new ones.
+// Types renamed on upgrade: [version, old name, new name] (v14: the plain
+// "Lymph node" row looked like "Lymph node, on its own" — the director).
+const CD_RENAMES = [
+    [14, 'Lymph node', 'Lymph node, with other specimens'],
+];
+// The match phrase of the type a lone lymph node is priced as. The workbook
+// looks the type up by it; the Case types page shows the rule instead.
+const CD_LONE_NODE_KEY = 'lymph node on its own';
 const CD_CODE_UPDATES = [
     [12, 'FNA', '88173', '88173, 88177'],
 ];
@@ -486,7 +495,7 @@ const CD_TYPE_CODES = {
     'Scrotum / foreskin': '88304',
     Hydrocele: '88302',
     'Testis biopsy': '88305',
-    'Lymph node': '88305',
+    'Lymph node, with other specimens': '88305',
     'Sentinel node / dissection': '88307',
     'Lymph node, lymphoma workup': '88307',
     'Lymph node, on its own': '88305',
@@ -725,6 +734,12 @@ function cdSeedTypes(existing, fromVersion) {
                 have.add(cdNorm(name));
             });
         }
+        CD_RENAMES.filter(([v]) => (Number(fromVersion) || 0) < v).forEach(([, from, to]) => {
+            const hit = Object.entries(existing || {}).find(([, t]) => t.name === from);
+            if (!hit || have.has(cdNorm(to))) return;
+            updates['types/' + hit[0] + '/name'] = to;
+            have.add(cdNorm(to));
+        });
         Object.entries(existing || {}).forEach(([id, t]) => {
             const s = CD_STARTER_TYPES.find(x => x.name === t.name);
             if (s && s.slides !== undefined && t.slides === undefined) updates['types/' + id + '/slides'] = s.slides;
@@ -1086,7 +1101,7 @@ function cdHeaderHtml() {
 let cdTypeSort = { key: 'name', dir: 1 };
 
 const CD_TYPE_COLS = [
-    { key: 'name', label: 'Case type', sort: true, pad: true, w: 'minmax(150px, 1.3fr)', tip: 'Hover a name for where its minutes come from (RCPath G107 time bands)' },
+    { key: 'name', label: 'Case type', sort: true, pad: true, w: 'minmax(150px, 1.3fr)' },
     { key: 'match', label: 'Recognized by', pad: true, w: 'minmax(140px, 1.7fr)', tip: 'Words in the specimen’s name, separated by ; — whole words; the longest match wins' },
     { key: 'codes', label: 'Billing codes', sort: true, pad: true, w: '112px', tip: 'CPT codes this type is billed under (from the Nov 19 2026 AP report); separate with commas' },
     { key: 'rvu', label: 'Work RVU', sort: true, num: true, pad: true, w: '96px', tip: 'Medicare work RVU of each billing code, in the same order (CMS 2026 fee schedule, October release). Hover for the professional (-26) total' },
@@ -1139,9 +1154,11 @@ function cdTypeRow(t) {
     const rvTip = rv.map(x => (x.r ? `${x.c}: work ${x.r[0].toFixed(2)} · professional total ${x.r[1].toFixed(2)}` : `${x.c}: not in the CMS fee schedule`)).join('\n');
     return `<div class="cd-trow" role="row">
         <input type="text" class="cd-input cd-t-name cd-c-name" id="cdtn-${t.id}" data-cd-field="name" data-cd-type="${t.id}" value="${escapeHtml(t.name || '')}"
-            aria-label="Case type name" title="${escapeHtml((t.name || '') + (t.basis ? ' — ' + t.basis : ''))}">
-        <input type="text" class="cd-input cd-t-match cd-c-match" data-cd-field="match" data-cd-type="${t.id}" value="${escapeHtml(t.match || '')}"
-            placeholder="words in the specimen name; separate with ;" aria-label="Recognized by" title="${escapeHtml(t.match || '')}">
+            aria-label="Case type name">
+        ${cdPhrases(t).includes(CD_LONE_NODE_KEY)
+        ? `<div class="cd-t-rule cd-c-match">lymph node, alone in case</div>`
+        : `<input type="text" class="cd-input cd-t-match cd-c-match" data-cd-field="match" data-cd-type="${t.id}" value="${escapeHtml(t.match || '')}"
+            placeholder="words in the specimen name; separate with ;" aria-label="Recognized by" title="${escapeHtml(t.match || '')}">`}
         <input type="text" class="cd-input cd-t-codes cd-c-codes" data-cd-field="codes" data-cd-type="${t.id}" value="${escapeHtml(codes.join(', '))}"
             placeholder="CPT" aria-label="Billing codes" spellcheck="false" autocomplete="off" title="${escapeHtml(codes.join(', '))}">
         <span class="cd-t-rvu cd-c-rvu" title="${escapeHtml(rvTip)}">${rvText}</span>
@@ -1163,7 +1180,7 @@ function cdTypesViewHtml() {
         const on = cdTypeSort.key === c.key;
         const inner = !c.sort
             ? `<span class="cd-th"${c.tip ? ` title="${escapeHtml(c.tip)}"` : ''}>${c.label}</span>`
-            : `<button type="button" class="cd-th cd-th-sort${on ? ' is-on' : ''}" data-cd-tsort="${c.key}" title="${escapeHtml(c.tip)}"
+            : `<button type="button" class="cd-th cd-th-sort${on ? ' is-on' : ''}" data-cd-tsort="${c.key}"${c.tip ? ` title="${escapeHtml(c.tip)}"` : ''}
             aria-sort="${on ? (cdTypeSort.dir > 0 ? 'ascending' : 'descending') : 'none'}">${c.label}<span class="cd-sort-arrow">${on ? (cdTypeSort.dir > 0 ? '▲' : '▼') : '↕'}</span></button>`;
         return `<div class="cd-thc cd-c-${c.key}${c.num ? ' num' : ''}${c.pad ? ' pad' : ''}" role="columnheader">${inner}<span class="cd-grip" data-cd-grip="${c.key}" title="Drag to resize · double-click to reset" aria-hidden="true"></span></div>`;
     }).join('')}</div>`;

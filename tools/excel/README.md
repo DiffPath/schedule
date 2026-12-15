@@ -109,5 +109,7 @@ day (the same day Split cases uses: today before 3 pm, else the next working day
   `#RUN <stamp>`, the list, then `#END` (rows below `#END` are ignored); the stamp comes back at
   Delnor assignments!A2.
 
-The case assignment automation (AutoHotkey) is tabled at hospital IT's request. If it returns, it can
-copy Assignments directly; its copy-back step (`WaitForSplit`) will need updating to match.
+Cases!A1 holds a label ("Paste the case log here, at A1."); paste over it. The local case assignment
+automation (assign-cases.ahk, Ctrl+Shift+1) works the same way as the Delnor one: it pastes below the
+label only when it finds it, as `#RUN <stamp>`, the list, then `#END`; the stamp comes back at
+Assignments!A2 and it copies Assignments from there.

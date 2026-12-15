@@ -46,7 +46,6 @@
     var DEMO_PASSWORD = 'demo';
     var HISTOLOGY_FIXED_PW = 'histology-guest'; // the app auto-submits this
     var GUEST_FIXED_PW = 'guest-viewer'; // ditto for the guest viewer
-    var LAKE_FOREST_FIXED_PW = 'lakeforest-guest'; // ditto for the LF guest
 
     // ── localStorage with in-memory fallback (private mode, odd file:// setups) ──
     var memStore = {};
@@ -353,7 +352,8 @@
         });
     }
     function knownLocalPart(local) {
-        if (local === 'grossroom' || local === 'kathleen' || local === 'histology' || local === 'guest' || local === 'lakeforest' || local === 'delnor') return true;
+        if (local === 'grossroom' || local === 'kathleen' || local === 'histology' || local === 'guest') return true;
+        if (/^delnor-[a-z0-9]+$/.test(local)) return true;   // Delnor's pathologists
         return /^p\d{1,4}$/.test(local); // p<id>; the app validates the id itself
     }
     function authError(code, message) {
@@ -385,8 +385,7 @@
             }
             var ok = (password === DEMO_PASSWORD)
                 || (local === 'histology' && password === HISTOLOGY_FIXED_PW)
-                || (local === 'guest' && password === GUEST_FIXED_PW)
-                || (local === 'lakeforest' && password === LAKE_FOREST_FIXED_PW);
+                || (local === 'guest' && password === GUEST_FIXED_PW);
             if (!ok) {
                 return Promise.reject(authError('auth/wrong-password',
                     '[mock] Wrong password — every mock account uses "' + DEMO_PASSWORD + '".'));

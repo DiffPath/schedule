@@ -4,7 +4,7 @@
 //
 // Loads after schedule.js (uses its globals: db, loggedInPathId,
 // PROCEDURE_TYPES, PROCEDURE_VARIANTS, getProcedureCategory, escapeHtml,
-// showToast, isReadOnlyGuest, isLakeForest, renderMain).
+// showToast, isReadOnlyGuest, renderMain).
 //
 // A list is an array of options:
 //   { name, color, hidden?, subs: [{ name, color }] }

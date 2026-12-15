@@ -10,17 +10,21 @@
 // Delnor's own pathologists cover Delnor and sign out cases from our region,
 // nothing else. The director ticks "Sendout" on the working days (from
 // DELNOR_START) we want to send cases to Delnor; those days get DELNOR_SLOTS
-// slots, which the Delnor login (and the director) fills from Delnor's
-// roster. A requested day with someone signed up shows a "Delnor sendout"
+// slots, which Delnor's pathologists (each with a login of their own) and
+// the director fill from Delnor's roster. A requested day with someone signed up shows a "Delnor sendout"
 // bar on the main schedule (delnorSendoutDay), and the Assign page sends
 // Delnor about a quarter of that day's work, from the case types allowed to
 // go there (see cdDelnorWorkers; the split itself is in tools/excel/split-cases.ts). The sheet is a month view
 // with nothing else on it.
 //
 // Firebase:
-//   scheduler/delnor/roster/<rid>            { name, epic? }  Delnor's pathologists
+//   scheduler/delnor/roster/<rid>            { name, epic?, login }  Delnor's pathologists
 //                                            epic: what the AutoHotkey script
 //                                            types in Epic (blank = last name)
+//                                            login: their sign-in name; the
+//                                            account is delnor-<login>@scheduler.local
+//                                            (the director creates it in the
+//                                            Firebase console)
 //   scheduler/delnor/requested/<YYYY-MM-DD>  true             the director asked for a sendout
 //   scheduler/delnor/slots/<YYYY-MM-DD>/<n>  rid              n = 1..DELNOR_SLOTS
 
@@ -39,6 +43,12 @@ regListener('scheduler/delnor', snap => {
     delnorSlots = v.slots || {};
     delnorRequested = v.requested || {};
     delnorReady = true;
+    // Delnor's pathologists load nothing else: the sheet arriving is the
+    // app being ready (the sidebar shows who is signed in and the page).
+    if (isDelnor()) {
+        if (typeof hideLoading === 'function') hideLoading();
+        if (typeof renderSidebar === 'function') renderSidebar();
+    }
     if (_dnPageActive()) renderDelnorPage();
     if (typeof cdDelnorChanged === 'function') cdDelnorChanged();
     // The main schedule's "Delnor sendout" bars.
@@ -85,11 +95,45 @@ function delnorOnDay(date) {
     return out;
 }
 
-// The roster A–Z by last name: [{ rid, name, epic }].
+// The roster A–Z by last name: [{ rid, name, epic, login }].
 function delnorRosterList() {
     return Object.entries(delnorRoster)
-        .map(([rid, r]) => ({ rid, name: r.name || '', epic: r.epic || '' }))
+        .map(([rid, r]) => ({ rid, name: r.name || '', epic: r.epic || '', login: r.login || '' }))
         .sort((a, b) => delnorLastName(a.name).localeCompare(delnorLastName(b.name)) || a.name.localeCompare(b.name));
+}
+
+// Who a Delnor account is: their roster name (or the sign-in name, if
+// they aren't on the roster).
+function delnorAccountName(id) {
+    const login = String(id === undefined ? loggedInPathId : id).slice(DELNOR_ID_PREFIX.length);
+    const r = delnorRosterList().find(x => x.login === login);
+    return r ? r.name.replace(/^Dr\.?\s*/i, '') : login;
+}
+
+// A sign-in name for someone new: their last name, else first initial +
+// last name, else a number added — never one already taken.
+function _dnNewLogin(name, taken) {
+    const words = String(name || '').replace(/^Dr\.?\s*/i, '').trim().split(/\s+/);
+    const last = delnorLoginName(words[words.length - 1]) || 'delnor';
+    const tries = [last, delnorLoginName((words.length > 1 ? words[0][0] : '') + last)];
+    for (const t of tries) if (t && !taken.has(t)) return t;
+    let n = 2;
+    while (taken.has(last + n)) n++;
+    return last + n;
+}
+
+// The director's session gives anyone without a sign-in name one.
+function _dnEnsureLogins() {
+    if (!isAdmin() || !delnorReady) return;
+    const list = delnorRosterList();
+    const taken = new Set(list.map(r => r.login).filter(Boolean));
+    const up = {};
+    list.filter(r => !r.login).forEach(r => {
+        const login = _dnNewLogin(r.name, taken);
+        taken.add(login);
+        up['roster/' + r.rid + '/login'] = login;
+    });
+    if (Object.keys(up).length) db.ref('scheduler/delnor').update(up).catch(err => console.error('Delnor sign-in names:', err));
 }
 
 // ── The page ────────────────────────────────────────────────────────────
@@ -319,6 +363,7 @@ function renderDelnorPage() {
     const root = document.getElementById('dnRoot');
     if (!root) return;
     if (!(isDelnor() || isAdmin())) { _dnSetRoot(root, ''); return; }
+    _dnEnsureLogins();
     if (!_dnMonth) {
         const start = parseDate(DELNOR_START);
         const from = today > start ? today : start;
@@ -499,7 +544,8 @@ function _dnImportSheet(text) {
 }
 
 document.addEventListener('paste', e => {
-    if (e.defaultPrevented || !_dnPageActive() || !_dnCanEdit()) return;
+    // The director's: an import also ticks the days' Sendout boxes.
+    if (e.defaultPrevented || !_dnPageActive() || !isAdmin()) return;
     if (document.querySelector('.modal-back.open')) return;
     const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
     // Only the sheet (it has a row of dates); a name pasted into a slot is left alone.
@@ -528,7 +574,8 @@ function _dnOpenAdd(dk, n) {
         const dupe = delnorRosterList().find(r => r.name.toLowerCase() === name.toLowerCase());
         const ref = dupe ? null : db.ref('scheduler/delnor/roster').push();
         const rid = dupe ? dupe.rid : ref.key;
-        const write = dupe ? Promise.resolve() : ref.set(epic ? { name, epic } : { name });
+        const login = _dnNewLogin(name, new Set(delnorRosterList().map(r => r.login).filter(Boolean)));
+        const write = dupe ? Promise.resolve() : ref.set(Object.assign({ name, login }, epic ? { epic } : {}));
         write.then(() => (_dnAddFor ? _dnSetSlot(_dnAddFor.dk, _dnAddFor.n, rid) : null))
             .then(() => { back.classList.remove('open'); })
             .catch(err => showToast('Could not save: ' + err.message, { type: 'error' }));
@@ -541,22 +588,37 @@ function _dnOpenAdd(dk, n) {
 // The roster: rename, what's typed in Epic, remove.
 function _dnOpenRoster() {
     const list = delnorRosterList();
+    // Sign-in names are the director's to see and set.
+    const admin = isAdmin();
     const rows = list.length ? list.map(r => `
-        <div class="dn-roster-row" data-rid="${escapeHtml(r.rid)}">
+        <div class="dn-roster-row${admin ? ' has-login' : ''}" data-rid="${escapeHtml(r.rid)}">
           <input type="text" class="cd-input" data-dn-field="name" value="${escapeHtml(r.name)}" aria-label="Name">
           <input type="text" class="cd-input" data-dn-field="epic" value="${escapeHtml(r.epic)}" placeholder="${escapeHtml(delnorLastName(r.name))}" aria-label="Typed in Epic" spellcheck="false">
+          ${admin ? `<input type="text" class="cd-input" data-dn-field="login" value="${escapeHtml(r.login)}" aria-label="Sign-in name" spellcheck="false" autocapitalize="none">` : ''}
           <button type="button" class="cd-btn cd-btn-sm cd-del" data-dn-remove="${escapeHtml(r.rid)}">Remove</button>
         </div>`).join('') : '<p class="cd-muted">No one yet.</p>';
     const back = _dnPanel('dnRosterBack', 'Delnor pathologists',
-        'Names, and what the AutoHotkey script types for them in Epic (blank: last name). Removing someone takes them out of upcoming days.',
-        `<div class="dn-roster"><div class="dn-roster-row dn-roster-head"><span>Name</span><span>Typed in Epic</span><span></span></div>${rows}</div>`,
+        admin
+            ? 'Names, what the AutoHotkey script types for them in Epic (blank: last name), and their sign-in name. Each signs in as “Delnor pathologist” with that name; create their account in the Firebase console as delnor-<sign-in name>@scheduler.local with a password you give them. Removing someone takes them out of upcoming days.'
+            : 'Names, and what the AutoHotkey script types for them in Epic (blank: last name). Removing someone takes them out of upcoming days.',
+        `<div class="dn-roster"><div class="dn-roster-row dn-roster-head${admin ? ' has-login' : ''}"><span>Name</span><span>Typed in Epic</span>${admin ? '<span>Sign-in name</span>' : ''}<span></span></div>${rows}</div>`,
         '<button type="button" id="dnRosterAdd">Add a pathologist</button><button type="button" class="primary" data-dn-close>Done</button>');
     back.querySelector('.modal').classList.add('modal-stable');
     document.getElementById('dnRosterAdd').onclick = () => { back.classList.remove('open'); _dnOpenAdd(null); };
     back.querySelectorAll('[data-dn-field]').forEach(inp => inp.addEventListener('change', () => {
         const rid = inp.closest('[data-rid]').dataset.rid;
-        const v = inp.value.replace(/\s+/g, ' ').trim();
+        let v = inp.value.replace(/\s+/g, ' ').trim();
         if (inp.dataset.dnField === 'name' && !v) { showToast('A name can’t be blank.', { type: 'error' }); return; }
+        if (inp.dataset.dnField === 'login') {
+            v = delnorLoginName(v);
+            const was = (delnorRoster[rid] && delnorRoster[rid].login) || '';
+            if (!v || delnorRosterList().some(r => r.rid !== rid && r.login === v)) {
+                showToast(v ? 'That sign-in name is taken.' : 'Use letters and digits.', { type: 'error' });
+                inp.value = was;
+                return;
+            }
+            inp.value = v;
+        }
         db.ref(`scheduler/delnor/roster/${rid}/${inp.dataset.dnField}`).set(v || null)
             .catch(err => showToast('Could not save: ' + err.message, { type: 'error' }));
     }));

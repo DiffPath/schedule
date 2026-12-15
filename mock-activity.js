@@ -185,11 +185,6 @@
             const k = await file(7, R, 'service_change', { date: fmt(d), serviceId: 'wfh', scope: 'day' });
             await deny(6, k, '');
         });
-        await step('Lake Forest sendout request, approved', async () => {
-            const d = findDay(12, x => !lfSendoutDays[fmt(x)]);
-            const k = await file(6, LAKE_FOREST_ID, 'lf_sendout', { date: fmt(d), scope: 'day', action: 'add' });
-            await approve(5, k);
-        });
         await step('Day edit leaves Bigs unstaffed (conflict)', async () => {
             const d = findDay(7, x => pathologists.some(p => svc(p.id, x) === 'bigs'));
             const onBigs = pathologists.find(p => svc(p.id, d) === 'bigs');
@@ -284,16 +279,12 @@
             await file(0.2, M, 'service_lock', { date: fmt(md), serviceId: 'cyto' });
             const a = callWeek(J, 35), b = callWeek(R, 42, [a]);
             if (a && b) await file(0.5, J, 'oncall_swap', { aStart: fmt(a), bStart: fmt(b), aHolder: J, bHolder: R });
-            const ld = findDay(14, x => !lfSendoutDays[fmt(x)]);
-            await file(0.6, LAKE_FOREST_ID, 'lf_sendout', { date: fmt(ld), scope: 'day', action: 'add' });
-            const s = addDays(today, 30), e = addDays(today, 60);
-            await file(0.8, 1, 'lf_dates_request', { start: fmt(s), end: fmt(e) }, null, { targetId: LAKE_FOREST_ID });
         });
 
         // Who has reviewed what, so each person sees a different amount new.
         Date.now = realNow;
         // (Days since each last reviewed. Raouf's alert shows several kinds.)
-        const seen = { 1: 3, 2: 9, 3: 2, 4: 12, [LAKE_FOREST_ID]: 6 };
+        const seen = { 1: 3, 2: 9, 3: 2, 4: 12 };
         const up = {};
         Object.keys(seen).forEach(id => {
             const t = at(seen[id], 17);

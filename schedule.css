@@ -5485,99 +5485,6 @@ aside {
     text-transform: uppercase;
 }
 
-/* ── Email notifications (Settings, admin-only) ────────────────────── */
-.email-cfg-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 12px 16px;
-    margin-bottom: 14px;
-}
-
-.email-cfg-field {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-}
-
-.email-cfg-label {
-    font-family: var(--mono);
-    font-size: 10.5px;
-    letter-spacing: 0.08em;
-    color: var(--ink-3);
-    text-transform: uppercase;
-}
-
-.email-cfg-field input {
-    padding: 7px 10px;
-    border: 1px solid var(--rule);
-    border-radius: 5px;
-    background: var(--paper);
-    font-family: var(--mono);
-    font-size: 12.5px;
-    color: var(--ink);
-    box-sizing: border-box;
-    width: 100%;
-}
-
-.email-cfg-field input:focus {
-    outline: none;
-    border-color: var(--ink-2);
-    box-shadow: 0 0 0 2px rgba(15, 30, 45, 0.06);
-}
-
-.email-cfg-actions {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
-}
-
-.email-cfg-status {
-    font-family: var(--sans);
-    font-size: 12px;
-    color: var(--ink-3);
-}
-
-.email-cfg-status.is-active {
-    color: #2e7e7a;
-}
-
-.email-cfg-test-btn {
-    margin-left: auto;
-    padding: 7px 14px;
-    border: 1px solid var(--rule);
-    border-radius: 6px;
-    background: var(--paper);
-    font-family: var(--sans);
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--ink-2);
-    cursor: pointer;
-    flex-shrink: 0;
-}
-
-.email-cfg-test-btn:hover:not(:disabled) {
-    border-color: var(--ink-3);
-}
-
-.email-cfg-test-btn:disabled {
-    opacity: 0.45;
-    cursor: default;
-}
-
-@media (max-width: 720px) {
-    .pto-allot-row {
-        padding: 12px 4px;
-    }
-    .pto-allot-name {
-        font-size: 13px;
-    }
-    .pto-allot-input {
-        font-size: 14px;
-        padding: 7px 8px;
-    }
-}
-
 /* ── Sidebar backdrop (mobile only — appears behind open sidebar) ─── */
 .sidebar-backdrop {
     display: none;
@@ -7083,30 +6990,6 @@ table.tracking-summary tbody td.t-sum-empty {
     }
 }
 
-/* ════════════════════════════════════════════════════════════════════
-   LAKE FOREST GUEST MODE (body.lf-guest, toggled by schedule.js)
-   The 'lakeforest' passwordless account sees only LF sendout days:
-   pathologist rows, the procedure grid, path filters, and every
-   non-schedule page are hidden. Normal accounts are unaffected. */
-
-/* Calendar (week / day / month): keep day chrome + LF banners only */
-.lf-guest .wd-row:not(.lf-sendout) { display: none !important; }
-.lf-guest .wd-hours,
-.lf-guest .wd-hours-head { display: none !important; }
-.lf-guest .week-day,
-.lf-guest .month-view .day { cursor: default; }
-
-/* Toolbar: the path filter is meaningless with no pathologist rows */
-.lf-guest #pathTabs,
-.lf-guest #mobilePathSelectWrap { display: none !important; }
-
-/* Sidebar: Schedule / Requests / Changes / Settings — no Tracking
-   (the conference tracker is pathologist business) */
-.lf-guest .nav-item[data-page="tracking"] { display: none !important; }
-
-/* Year view: sendout days render as normal call/PTO-style squares with an
-   "LF" label (cellContent in schedule.js). Cells stay clickable — for LF a
-   day click opens the sendout request modal instead of day drill-in. */
 /* ═══════════════ CONFLICTS PAGE (admin) ═══════════════
    Everything wrong with the schedule in one list: on-call/PTO overlaps,
    hard coverage-rule breaks and soft-rule breaks. Structure mirrors the
@@ -9725,8 +9608,8 @@ body.cd-resizing, body.cd-resizing * { cursor: col-resize !important; user-selec
 .cd-t-dn { display: flex; justify-content: center; }
 .cd-t-check { width: 16px; height: 16px; margin: 0; accent-color: var(--delnor); cursor: pointer; }
 
-/* The Delnor login sees only its sign-up sheet. */
-.delnor-guest .nav-item:not([data-page="delnor"]),
+/* Delnor's pathologists see only the sign-up sheet (and Sign out). */
+.delnor-guest .nav-item:not([data-page="delnor"]):not(.nav-signout),
 .delnor-guest #sidebarUndoBtn,
 .delnor-guest #sidebarRecomputeBtn { display: none !important; }
 
@@ -9772,6 +9655,7 @@ select.dn-slot { cursor: pointer; }
 /* The roster panel */
 .dn-roster { display: flex; flex-direction: column; gap: 6px; }
 .dn-roster-row { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) 76px; gap: 8px; align-items: center; }
+.dn-roster-row.has-login { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) 76px; }
 .dn-roster-head { font-size: 11px; font-weight: 600; color: var(--ink-2); padding: 0 9px; }
 .dn-roster-row .cd-input { width: 100%; }
 #dnRosterBack .modal-stable { height: min(560px, 88vh); }

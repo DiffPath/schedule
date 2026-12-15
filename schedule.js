@@ -17,7 +17,8 @@ const analytics = firebase.analytics();
 
 // ────────────── AUTH MAPPING ──────────────
 // Firebase Auth accounts use fake emails <local>@scheduler.local, created by
-// hand in the console: pathologists → 'p<id>', plus grossroom / kathleen / histology / guest / lakeforest.
+// hand in the console: pathologists → 'p<id>', plus grossroom / kathleen / histology / guest,
+// and Delnor's pathologists → 'delnor-<sign-in name>'.
 const AUTH_EMAIL_DOMAIN = '@scheduler.local';
 
 // Histology is the read-only guest: a fixed credential signs in behind the
@@ -27,8 +28,6 @@ const HISTOLOGY_PW = 'histology-guest';
 // Guest is a second read-only viewer with histology's access, for anyone
 // outside the department who needs to see the schedule.
 const GUEST_PW = 'guest-viewer';
-// Lake Forest is the same kind of passwordless read-only guest as histology.
-const LAKE_FOREST_PW = 'lakeforest-guest';
 
 // Map an app account id (number for pathologists, or one of the string ids)
 // to its Firebase Auth email.
@@ -37,8 +36,7 @@ function authEmailForId(id) {
     if (id === MANAGER_ID)    return 'kathleen' + AUTH_EMAIL_DOMAIN;
     if (id === HISTOLOGY_ID)  return 'histology' + AUTH_EMAIL_DOMAIN;
     if (id === GUEST_ID)      return 'guest' + AUTH_EMAIL_DOMAIN;
-    if (id === LAKE_FOREST_ID) return 'lakeforest' + AUTH_EMAIL_DOMAIN;
-    if (id === DELNOR_ID)     return 'delnor' + AUTH_EMAIL_DOMAIN;
+    if (isDelnorId(id))       return id + AUTH_EMAIL_DOMAIN;
     return 'p' + id + AUTH_EMAIL_DOMAIN; // pathologist
 }
 
@@ -51,8 +49,7 @@ function idForAuthEmail(email) {
     if (local === 'kathleen')  return MANAGER_ID;
     if (local === 'histology') return HISTOLOGY_ID;
     if (local === 'guest') return GUEST_ID;
-    if (local === 'lakeforest') return LAKE_FOREST_ID;
-    if (local === 'delnor') return DELNOR_ID;
+    if (isDelnorId(local)) return local;
     const m = local.match(/^p(\d+)$/);
     if (m) return parseInt(m[1], 10);
     return null;
@@ -72,14 +69,21 @@ function regListener(path, cb, errCb) {
     // (delnor.js, locums.js when their download is slow) attaches its own
     // at once; otherwise it would wait for a refresh (Delnor stuck on
     // "Loading…", locum days missing).
-    if (_listenersStarted) db.ref(path).on('value', cb, errCb);
+    if (_listenersStarted && _mayListen(path)) db.ref(path).on('value', cb, errCb);
+}
+
+// Delnor's pathologists may read only the Delnor sign-up sheet (the
+// database rules refuse them everything else), so only that is loaded.
+const DELNOR_DATA_PATH = 'scheduler/delnor';
+function _mayListen(path) {
+    return !isDelnor() || path === DELNOR_DATA_PATH;
 }
 
 function startDataListeners() {
     if (_listenersStarted) return;
     _listenersStarted = true;
     _pendingListeners.forEach(({ path, cb, errCb }) => {
-        db.ref(path).on('value', cb, errCb);
+        if (_mayListen(path)) db.ref(path).on('value', cb, errCb);
     });
 }
 
@@ -232,11 +236,6 @@ let ptoAllotments = {};
 let lfSendoutDays = {};
 let lfSendoutWeeks = {};
 
-// EmailJS notification config (admin-editable under Settings → Email
-// notifications). Shared via Firebase so asks filed from any device notify.
-// All four fields must be set for sending to be active.
-//   emailConfig → { serviceId, templateId, publicKey, lfEmail }
-let emailConfig = {};
 
 // Gross-room PTO flags: display-only "Natalie PTO" banner on the procedure
 // grid; no effect on rotation/coverage/allotments.
@@ -322,12 +321,21 @@ const MANAGER_ID = 'kathleen';
 const HISTOLOGY_ID = 'histology';
 // Read-only guest: the same access as histology under its own name.
 const GUEST_ID = 'guest';
-// Read-only Lake Forest guest: sees only LF sendout days, no password.
-const LAKE_FOREST_ID = 'lakeforest';
-// Delnor: fills in the Delnor sign-up sheet (which of Delnor's pathologists
-// cover each working day) and sees nothing else. It writes, so unlike the
-// guests it has a password.
-const DELNOR_ID = 'delnor';
+// Delnor's pathologists: each has a login of their own (the director sets
+// the password in the Firebase console), fills in the Delnor sign-up sheet
+// and sees nothing else. The account id is 'delnor-<sign-in name>', the
+// sign-in name being the roster's `login` (delnor.js). The login screen's
+// "Delnor pathologist" choice asks for the sign-in name.
+const DELNOR_LOGIN_CHOICE = 'delnor';
+const DELNOR_ID_PREFIX = 'delnor-';
+function isDelnorId(id) {
+    return typeof id === 'string' && /^delnor-[a-z0-9]+$/.test(id);
+}
+// The sign-in name as typed → the form the account uses (lowercase letters
+// and digits only), or '' when nothing usable is left.
+function delnorLoginName(text) {
+    return String(text || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24);
+}
 let requests = {};            // { reqKey: { ...request fields } } from Firebase
 let requestsReady = false;    // becomes true after first snapshot resolves
 let _seenRequestKeys = null;  // for "new request arrived" detection
@@ -361,27 +369,23 @@ function isHistology() {
     return loggedInPathId === HISTOLOGY_ID || loggedInPathId === GUEST_ID;
 }
 
-function isLakeForest() {
-    return loggedInPathId === LAKE_FOREST_ID;
-}
-
+// One of Delnor's pathologists is signed in.
 function isDelnor() {
-    return loggedInPathId === DELNOR_ID;
+    return isDelnorId(loggedInPathId);
 }
 
-// The Delnor sign-up sheet: the director and the Delnor login.
+// The Delnor sign-up sheet: the director and Delnor's pathologists.
 function canSeeDelnorPage() {
     return isAdmin() || isDelnor();
 }
 
-// Read-only guest accounts: full UI lockdown (histology and the guest see
-// everything, Lake Forest only LF sendout days via body.lf-guest CSS).
+// Read-only guest accounts: full UI lockdown (histology and the guest).
 function isReadOnlyGuest() {
-    return isHistology() || isLakeForest();
+    return isHistology();
 }
 
 // The passwordless accounts the app signs in behind the scenes.
-const GUEST_LOGIN_PW = { [HISTOLOGY_ID]: HISTOLOGY_PW, [GUEST_ID]: GUEST_PW, [LAKE_FOREST_ID]: LAKE_FOREST_PW };
+const GUEST_LOGIN_PW = { [HISTOLOGY_ID]: HISTOLOGY_PW, [GUEST_ID]: GUEST_PW };
 
 // Only the director and the gross room add, edit, move or delete procedures;
 // everyone else sees the procedure schedule read-only.
@@ -391,7 +395,7 @@ function canEditProcedures() {
 
 // True only for the pathologist accounts — the ones that appear in
 // scheduler/pathologists. The special logins (manager, gross room,
-// histology, Lake Forest) all fail this.
+// histology, Delnor) all fail this.
 function isPathologistAccount(pathId) {
     const id = (pathId !== undefined && pathId !== null) ? pathId : loggedInPathId;
     if (id === null || id === undefined) return false;
@@ -399,14 +403,14 @@ function isPathologistAccount(pathId) {
 }
 
 // The Requests page is for the accounts that file or decide requests:
-// pathologists (the admin included) and Lake Forest. Kathleen, the gross
-// room and histology never see it.
+// pathologists (the admin included). Kathleen, the gross room, histology
+// and Delnor never see it.
 function canSeeRequestsPage() {
     return loggedInPathId !== null && !isGrossRoom() && !isManager() && !isHistology() && !isDelnor();
 }
 
 // PTO is for pathologists only: the admin (a pathologist) manages it, the
-// others request it. Kathleen, the gross room, histology and Lake Forest get
+// others request it. Kathleen, the gross room, histology and Delnor get
 // no PTO controls at all — every PTO opener checks this.
 function canUsePto() {
     return isPathologistAccount();
@@ -440,8 +444,6 @@ function isMobileViewport() {
 // Persisted in localStorage so preferences survive page refreshes.
 const SETTINGS_STORAGE_KEY = 'schedDisplaySettings';
 const VALID_DEFAULT_VIEWS = ['day', 'week', 'month', 'year'];
-// Lake Forest guest picks from the desktop views only (their sole setting).
-const VALID_LF_DEFAULT_VIEWS = ['week', 'month', 'year'];
 const VALID_DEFAULT_FILTERS = ['all', 'me'];
 const VALID_DEFAULT_PAGES = ['schedule', 'requests', 'changes', 'tracking'];
 const VALID_HOURLY_SHOWS = ['both', 'procedures', 'meetings'];
@@ -454,9 +456,6 @@ const DEFAULT_SETTINGS = {
     defaultPathFilter: 'me',
     // Which page to land on when the app opens. 'schedule' preserves prior behavior.
     defaultPage: 'schedule',
-    // Launch view for the Lake Forest guest account — its only setting.
-    // 'year' shows the sendout days at a glance.
-    lfDefaultView: 'year',
     // What the hourly grid shows: procedures, Outlook meetings, or both.
     hourlyShows: 'both',
 };
@@ -471,7 +470,7 @@ let settings = (() => {
 if (!VALID_DEFAULT_VIEWS.includes(settings.defaultView)) settings.defaultView = 'week';
 if (!VALID_DEFAULT_FILTERS.includes(settings.defaultPathFilter)) settings.defaultPathFilter = 'me';
 if (!VALID_DEFAULT_PAGES.includes(settings.defaultPage)) settings.defaultPage = 'schedule';
-if (!VALID_LF_DEFAULT_VIEWS.includes(settings.lfDefaultView)) settings.lfDefaultView = 'year';
+delete settings.lfDefaultView;   // the Lake Forest guest's launch view (account removed Dec 2026)
 if (!VALID_HOURLY_SHOWS.includes(settings.hourlyShows)) settings.hourlyShows = 'both';
 
 // What the hourly grid shows for the signed-in account. The setting lives
@@ -526,8 +525,7 @@ function applySettings() {
     }
     const dvSeg = document.getElementById('defaultViewSeg');
     if (dvSeg) {
-        // Lake Forest stores its launch view separately (lfDefaultView).
-        const dvActive = isLakeForest() ? settings.lfDefaultView : settings.defaultView;
+        const dvActive = settings.defaultView;
         dvSeg.querySelectorAll('.seg-btn').forEach(b => {
             const isActive = b.dataset.value === dvActive;
             b.classList.toggle('active', isActive);
@@ -559,13 +557,6 @@ function applySettings() {
     const dfRow = document.getElementById('defaultFilterRow');
     if (dfRow) dfRow.style.display = (isGrossRoom() || isManager() || isReadOnlyGuest()) ? 'none' : '';
 
-    // Lake Forest guest: the only setting on offer is the launch view —
-    // hide the Display section and the Default page row.
-    const dispSec = document.getElementById('displaySection');
-    if (dispSec) dispSec.style.display = isLakeForest() ? 'none' : '';
-    const dpRow = document.getElementById('defaultPageRow');
-    if (dpRow) dpRow.style.display = isLakeForest() ? 'none' : '';
-
     // Sync sidebar arrow button aria-label
     const stb = document.getElementById('sidebarToggleBtn');
     if (stb) {
@@ -580,11 +571,6 @@ function applySettings() {
     }
     if (typeof renderPtoAllotmentSettings === 'function') {
         try { renderPtoAllotmentSettings(); } catch (_) { /* ignore */ }
-    }
-
-    // Render the admin-only email notification settings (same self-hiding).
-    if (typeof renderEmailSettings === 'function') {
-        try { renderEmailSettings(); } catch (_) { /* ignore */ }
     }
 
     // Outlook calendar connect/status (outlook-meetings.js).
@@ -1888,7 +1874,7 @@ function checkReady() {
         hideLoading();
         // Listeners only start after sign-in, so loggedInPathId is already
         // resolved. Guard: an account mapping to a missing pathologist forces re-login.
-        if (loggedInPathId !== null && loggedInPathId !== GROSS_ROOM_ID && loggedInPathId !== MANAGER_ID && loggedInPathId !== HISTOLOGY_ID && loggedInPathId !== GUEST_ID && loggedInPathId !== LAKE_FOREST_ID && loggedInPathId !== DELNOR_ID && !pathologists.find(p => p.id === loggedInPathId)) {
+        if (loggedInPathId !== null && loggedInPathId !== GROSS_ROOM_ID && loggedInPathId !== MANAGER_ID && loggedInPathId !== HISTOLOGY_ID && loggedInPathId !== GUEST_ID && !isDelnor() && !pathologists.find(p => p.id === loggedInPathId)) {
             auth.signOut();
             return;
         }
@@ -1947,9 +1933,10 @@ function showLoginOverlay() {
         `<option value="${MANAGER_ID}">Kathleen</option>` +
         `<option value="${HISTOLOGY_ID}">Histology</option>` +
         `<option value="${GUEST_ID}">Guest</option>` +
-        `<option value="${LAKE_FOREST_ID}">Lake Forest</option>` +
-        `<option value="${DELNOR_ID}">Delnor</option>`;
+        `<option value="${DELNOR_LOGIN_CHOICE}">Delnor pathologist</option>`;
     pwInput.value = '';
+    const dnName = document.getElementById('loginDelnorName');
+    if (dnName) dnName.value = '';
     errEl.textContent = '';
     overlay.style.display = 'flex';
     // Histology is a passwordless guest account: hide the password field
@@ -1960,7 +1947,7 @@ function showLoginOverlay() {
 }
 
 // Show or hide the login password input based on the currently-selected
-// account. Histology, Guest and Lake Forest have no password; every other
+// account. Histology and Guest have no password; every other
 // account requires one.
 function updateLoginPasswordVisibility() {
     const sel = document.getElementById('loginPath');
@@ -1973,6 +1960,9 @@ function updateLoginPasswordVisibility() {
         pwLabel.style.display = isHisto ? 'none' : '';
     }
     if (isHisto) pwInput.value = '';
+    // Delnor's pathologists also give their sign-in name.
+    const dnWrap = document.getElementById('loginDelnorWrap');
+    if (dnWrap) dnWrap.style.display = sel.value === DELNOR_LOGIN_CHOICE ? '' : 'none';
 }
 
 function hideLoginOverlay() {
@@ -1994,9 +1984,17 @@ async function attemptLogin() {
 
     const isGrossRoomLogin = pidRaw === GROSS_ROOM_ID;
     const isManagerLogin = pidRaw === MANAGER_ID;
-    // Histology, Guest and Lake Forest are passwordless guest accounts.
-    // Every other account requires a password.
+    // Histology and Guest are passwordless guest accounts. Every other
+    // account requires a password; Delnor's pathologists a sign-in name too.
     const guestPw = GUEST_LOGIN_PW[pidRaw];
+    const isDelnorLogin = pidRaw === DELNOR_LOGIN_CHOICE;
+    const dnNameEl = document.getElementById('loginDelnorName');
+    const dnName = isDelnorLogin && dnNameEl ? delnorLoginName(dnNameEl.value) : '';
+    if (isDelnorLogin && !dnName) {
+        errEl.textContent = 'Please enter your sign-in name.';
+        if (dnNameEl) dnNameEl.focus();
+        return;
+    }
     if (!guestPw && !pwAttempt) {
         errEl.textContent = 'Please enter your password.';
         return;
@@ -2004,7 +2002,7 @@ async function attemptLogin() {
 
     const pid = isGrossRoomLogin ? GROSS_ROOM_ID
         : isManagerLogin ? MANAGER_ID
-        : pidRaw === DELNOR_ID ? DELNOR_ID
+        : isDelnorLogin ? DELNOR_ID_PREFIX + dnName
         : guestPw ? pidRaw
         : parseInt(pidRaw, 10);
 
@@ -2028,6 +2026,11 @@ async function attemptLogin() {
             || code === 'auth/user-not-found')) {
             // Nothing was typed, so the account itself isn't set up.
             errEl.textContent = 'This account isn’t set up yet. Contact the director.';
+        } else if (isDelnorLogin && (code === 'auth/wrong-password' || code === 'auth/invalid-credential'
+            || code === 'auth/user-not-found')) {
+            // Firebase doesn't say which of the two was wrong.
+            errEl.textContent = 'Sign-in name or password not recognized.';
+            pwInput.select();
         } else if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
             errEl.textContent = 'Incorrect password.';
             pwInput.select();
@@ -2052,6 +2055,9 @@ document.getElementById('loginPassword').addEventListener('keydown', e => {
 document.getElementById('loginPath').addEventListener('keydown', e => {
     if (e.key === 'Enter') attemptLogin();
 });
+document.getElementById('loginDelnorName')?.addEventListener('keydown', e => {
+    if (e.key === 'Enter') attemptLogin();
+});
 // Hide the password field when Histology (passwordless guest) is selected.
 document.getElementById('loginPath').addEventListener('change', updateLoginPasswordVisibility);
 
@@ -2060,8 +2066,7 @@ document.getElementById('loginPath').addEventListener('change', updateLoginPassw
 // resolve loggedInPathId + start listeners (→ checkReady → render).
 // Sign-out: tear listeners down, show the login overlay.
 auth.onAuthStateChanged(user => {
-    document.body.classList.toggle('lf-guest', user ? idForAuthEmail(user.email) === LAKE_FOREST_ID : false);
-    document.body.classList.toggle('delnor-guest', user ? idForAuthEmail(user.email) === DELNOR_ID : false);
+    document.body.classList.toggle('delnor-guest', user ? isDelnorId(idForAuthEmail(user.email)) : false);
     if (user) {
         const id = idForAuthEmail(user.email);
         if (id === null) {
@@ -2071,20 +2076,6 @@ auth.onAuthStateChanged(user => {
             return;
         }
         loggedInPathId = id;
-        // Lake Forest guest lands on their saved launch view (LF settings
-        // offer week/month/year; the default is the yearlong schedule).
-        if (id === LAKE_FOREST_ID) {
-            view = VALID_LF_DEFAULT_VIEWS.includes(settings.lfDefaultView)
-                ? settings.lfDefaultView : 'year';
-            document.querySelectorAll('.view-tab').forEach(t => {
-                t.classList.toggle('active', t.dataset.view === view);
-            });
-            // Re-gate the active page: LF has no Tracking page, so a stale
-            // defaultPage from a prior non-LF session falls back to schedule.
-            const appEl = document.getElementById('app');
-            const curPage = appEl ? appEl.getAttribute('data-page') : 'schedule';
-            if (typeof window.__setPage === 'function') window.__setPage(curPage);
-        }
         // One-time cleanup of the legacy localStorage key from the old
         // homegrown auth (no longer used now that Firebase persists sessions).
         try { localStorage.removeItem(AUTH_STORAGE_KEY); } catch (_) {}
@@ -2099,6 +2090,13 @@ auth.onAuthStateChanged(user => {
         // Start the data listeners now that reads are permitted. When data
         // arrives, checkReady() handles filter defaults + render.
         startDataListeners();
+        // Delnor's pathologists: the sign-up sheet only. Their data comes
+        // with the sheet (delnor.js shows the page when it arrives); none of
+        // the per-account extras below are theirs.
+        if (isDelnor()) {
+            if (typeof window.__setPage === 'function') window.__setPage('delnor');
+            return;
+        }
         // This user's own procedure options (procedure-options.js).
         if (typeof procOptionsSignedIn === 'function') procOptionsSignedIn(id);
         // This pathologist's own Outlook meetings (outlook-meetings.js).
@@ -2224,15 +2222,6 @@ regListener('scheduler/ptoAllotments', snap => {
     console.error('Firebase ptoAllotments error:', err);
 });
 
-// EmailJS config — only surfaces in the admin Settings section.
-regListener('scheduler/emailConfig', snap => {
-    emailConfig = snap.exists() ? snap.val() : {};
-    if (typeof renderEmailSettings === 'function') {
-        try { renderEmailSettings(); } catch (_) { /* ignore */ }
-    }
-}, err => {
-    console.error('Firebase emailConfig error:', err);
-});
 
 // Accepted conflicts. Acks don't change any assignment, so no day-cache
 // clear — just drop the derived lists and repaint the dot/page/day flags.
@@ -2338,9 +2327,6 @@ regListener('scheduler/requests', snap => {
 
 // ────────────── SIDEBAR ──────────────
 function renderSidebar() {
-    // Lake Forest guest mode: body class drives the CSS that strips the
-    // calendar down to LF sendout days and hides non-schedule chrome.
-    document.body.classList.toggle('lf-guest', isLakeForest());
     // Delnor mode: only the sign-up sheet (CSS hides everything else).
     document.body.classList.toggle('delnor-guest', isDelnor());
     const delnorNav = document.querySelector('.nav-item[data-page="delnor"]');
@@ -2434,10 +2420,7 @@ function renderSidebar() {
             sWho.textContent = 'Signed in · Kathleen';
             sInfo.style.display = 'flex';
         } else if (isDelnor()) {
-            sWho.textContent = 'Signed in · Delnor';
-            sInfo.style.display = 'flex';
-        } else if (isLakeForest()) {
-            sWho.textContent = 'Signed in · Lake Forest (read-only)';
+            sWho.textContent = 'Signed in · ' + (typeof delnorAccountName === 'function' ? delnorAccountName() : 'Delnor');
             sInfo.style.display = 'flex';
         } else if (isHistology()) {
             sWho.textContent = `Signed in · ${_pathName(loggedInPathId)} (read-only)`;
@@ -2516,18 +2499,12 @@ function showToast(msg, opts) {
 
 // ────────────── REQUEST QUEUE HELPERS ──────────────
 // Push a new pending request into Firebase.  payload is type-specific.
-// opts (optional): { targetId } aims the request at another account
-// (admin → Lake Forest asks); { toast } overrides the confirmation text.
-// Request types a non-pathologist account may still file. Lake Forest
-// returns its sendout dates through the same queue, which is a reply to an
-// ask rather than a schedule change — see openLfRequestModal().
-const NON_PATHOLOGIST_REQUEST_TYPES = { lakeforest: ['lf_sendout'] };
-
+// opts (optional): { targetId } aims the request at another account;
+// { toast } overrides the confirmation text.
+// Only pathologists file requests.
 function canSubmitRequestType(type) {
     if (loggedInPathId === null) return false;
-    if (isPathologistAccount()) return true;
-    const allowed = NON_PATHOLOGIST_REQUEST_TYPES[loggedInPathId] || [];
-    return allowed.includes(type);
+    return isPathologistAccount();
 }
 
 async function submitRequest(type, payload, note, opts) {
@@ -2594,8 +2571,7 @@ function updateRequestsBadge() {
     const menuRcItem = document.getElementById('menuRecomputeItem');
 
     // Hide entirely if not signed in OR if gross room / manager / histology
-    // (who cannot manage requests or PTO). Lake Forest CAN file sendout
-    // requests, so it falls through to the requester path below.
+    // / Delnor (who cannot manage requests or PTO).
     const reqNav = document.querySelector('.nav-item[data-page="requests"]');
     if (reqNav) reqNav.style.display = canSeeRequestsPage() ? '' : 'none';
     if (!canSeeRequestsPage()) {
@@ -2606,7 +2582,7 @@ function updateRequestsBadge() {
         }
     }
 
-    if (loggedInPathId === null || isGrossRoom() || isManager() || isHistology()) {
+    if (loggedInPathId === null || isGrossRoom() || isManager() || isHistology() || isDelnor()) {
         if (btn) btn.style.display = 'none';
         if (menuBtn) menuBtn.classList.remove('has-alert');
         if (menuReqItem) menuReqItem.style.display = 'none';
@@ -2614,7 +2590,7 @@ function updateRequestsBadge() {
         if (menuRcItem) menuRcItem.style.display = 'none';
         // Also hide the PTO menu item for gross room / manager / histology
         const menuPtoItem = document.querySelector('.menu-item[data-action="pto"]');
-        if (menuPtoItem) menuPtoItem.style.display = (isGrossRoom() || isManager() || isReadOnlyGuest()) ? 'none' : '';
+        if (menuPtoItem) menuPtoItem.style.display = (isGrossRoom() || isManager() || isReadOnlyGuest() || isDelnor()) ? 'none' : '';
         return;
     }
 
@@ -2626,9 +2602,6 @@ function updateRequestsBadge() {
 
     // ── Mobile menu items ──
     if (menuPtoLabel) menuPtoLabel.textContent = isAdmin() ? 'Manage PTO' : 'Request PTO';
-    // Lake Forest files sendout requests, not PTO — hide the PTO menu item.
-    const menuPtoItemMain = document.querySelector('.menu-item[data-action="pto"]');
-    if (menuPtoItemMain) menuPtoItemMain.style.display = isLakeForest() ? 'none' : '';
     if (menuReqItem) menuReqItem.style.display = '';
     if (menuReqLabel) menuReqLabel.textContent = isAdmin() ? 'Requests' : 'My Requests';
     if (menuExportItem) menuExportItem.style.display = isAdmin() ? '' : 'none';
@@ -4024,7 +3997,8 @@ function _pathName(id) {
     if (id === GROSS_ROOM_ID) return 'Gross Room';
     if (id === HISTOLOGY_ID) return 'Histology';
     if (id === GUEST_ID) return 'Guest';
-    if (id === LAKE_FOREST_ID) return 'Lake Forest';
+    if (id === 'lakeforest') return 'Lake Forest';    // old requests (the account was removed Dec 2026)
+    if (isDelnorId(id) && typeof delnorAccountName === 'function') return delnorAccountName(id);
     return `(unknown #${id})`;
 }
 
@@ -4891,26 +4865,6 @@ async function cancelRequest(reqKey) {
     }
 }
 
-// Target of an lf_dates_request (Lake Forest) marks it complete once they
-// have responded with sendout requests. Reuses the 'approved' status so the
-// existing tabs/history plumbing applies; cards label it "completed".
-async function completeLfDatesRequest(reqKey) {
-    const req = requests[reqKey];
-    if (!req || req.status !== 'pending') return;
-    if (req.targetId !== loggedInPathId) return;
-    try {
-        await db.ref('scheduler/requests/' + reqKey).update({
-            status: 'approved',
-            decisionAt: Date.now(),
-            decisionBy: loggedInPathId,
-        });
-        showToast('Marked complete — the director can see your response.');
-    } catch (err) {
-        console.error('completeLfDatesRequest error:', err);
-        showToast('Failed to mark complete: ' + (err.message || err), { type: 'error' });
-    }
-}
-
 // ────────────── REQUESTS MODAL ──────────────
 function openRequestsModal() {
     // Default landing tab: Pending
@@ -4988,7 +4942,6 @@ function renderRequestsList(targetEl, tabState, onlyKey) {
         // Admin→LF asks aren't approved/denied in the usual sense — the
         // target completes them. Relabel while reusing the same statuses.
         const isAskType = req.type === 'lf_dates_request';
-        const isTarget = req.targetId != null && req.targetId === loggedInPathId;
         const decisionLine = !isOpenRequest(req)
             ? `<div class="req-meta">${req.status === 'approved' ? (isAskType ? '✓ Completed' : '✓ Approved') : '✗ Denied'}${req.decisionAt ? ' · ' + new Date(req.decisionAt).toLocaleString([], {
                 month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
@@ -5002,24 +4955,13 @@ function renderRequestsList(targetEl, tabState, onlyKey) {
 
         // Build action buttons depending on viewer + status
         let actions = '';
-        // Admin follow-up on PTO requests: ask Lake Forest for their sendout
-        // dates covering the request's window.
-        const askLfBtnHtml = (isAdmin()
-            && (req.type === 'pto_add' || req.type === 'pto_remove'))
-            ? `<button class="link" data-act="asklf" data-key="${key}">Request LF dates</button><span class="req-actions-spacer"></span>`
-            : '';
         if (req.status === 'awaiting_call') {
             actions = _callTradeCardActions(key, req);
         } else if (req.status === 'pending') {
             if (isAskType) {
-                if (isTarget) {
-                    // Lake Forest responds via sendout requests, then marks done
-                    actions = `
-                            <div class="req-card-actions">
-                                <button data-act="lfprovide" data-key="${key}">Provide dates…</button>
-                                <button class="approve" data-act="lfdone" data-key="${key}">Mark complete</button>
-                            </div>`;
-                } else if (isAdmin() || req.requesterId === loggedInPathId) {
+                // An old ask of Lake Forest (account removed Dec 2026): it
+                // can only be withdrawn now.
+                if (isAdmin() || req.requesterId === loggedInPathId) {
                     actions = `
                             <div class="req-card-actions">
                                 <button data-act="cancel" data-key="${key}">Cancel request</button>
@@ -5029,7 +4971,6 @@ function renderRequestsList(targetEl, tabState, onlyKey) {
                 // PTO and service approvals then offer the recompute panel.
                 actions = `
                             <div class="req-card-actions">
-                                ${askLfBtnHtml}
                                 <button class="deny" data-act="deny" data-key="${key}">Deny</button>
                                 <button class="approve" data-act="approve" data-key="${key}">Approve</button>
                             </div>`;
@@ -5042,7 +4983,6 @@ function renderRequestsList(targetEl, tabState, onlyKey) {
         } else if (req.status === 'approved' && isAdmin() && !isAskType) {
             actions = `
                         <div class="req-card-actions">
-                            ${askLfBtnHtml}
                             <button class="revoke" data-act="revoke" data-key="${key}">Revoke approval</button>
                         </div>`;
         }
@@ -5091,13 +5031,6 @@ function renderRequestsList(targetEl, tabState, onlyKey) {
             else if (act === 'deny') denyRequest(key);
             else if (act === 'cancel') cancelRequest(key);
             else if (act === 'revoke') revokeApproval(key);
-            else if (act === 'asklf') openLfAskModalForRequest(key);
-            else if (act === 'lfprovide') {
-                const r = requests[key];
-                const p = (r && r.payload) || {};
-                openLfRequestModal(p.start ? parseDate(p.start) : today);
-            }
-            else if (act === 'lfdone') completeLfDatesRequest(key);
             else if (act === 'tradeoffer') {
                 const sel = listEl.querySelector(`select[data-tradeweek="${key}"]`);
                 offerCallTrade(key, sel ? sel.value : '');
@@ -5480,7 +5413,7 @@ function _rqSelect(key, dayKey) {
 // Lake Forest gets its purple sendout tag.
 function _pathTagHtml(pid) {
     const p = pathologists.find(x => x.id === pid);
-    if (!p) return `<span class="ch-tag ch-tag-lf">${pid === LAKE_FOREST_ID ? 'Lake Forest' : escapeHtml(_pathName(pid))}</span>`;
+    if (!p) return `<span class="ch-tag ch-tag-lf">${escapeHtml(_pathName(pid))}</span>`;
     const bg = pathBgColor(p.color);
     return `<span class="ch-tag ch-tag-path" style="--c:${p.color}${bg ? `; --c-bg:${bg}` : ''}">${escapeHtml(_drLastName(pid))}</span>`;
 }
@@ -5702,8 +5635,6 @@ function renderRequestsPage() {
     let newBtn = document.getElementById('requestsPageNewBtn');
     if (!newBtn) {
         newBtn = _requestsPageButton('requestsPageNewBtn', 'PTO', 'New PTO request', () => {
-            // Lake Forest requests sendout days; everyone else requests PTO.
-            if (isLakeForest()) { openLfRequestModal(today); return; }
             const addBtn = document.getElementById('addPtoBtn');
             if (addBtn) addBtn.click();
         });
@@ -5714,28 +5645,15 @@ function renderRequestsPage() {
         _requestsPageButton('requestsPageLockBtn', 'Lock', 'Request a service lock',
             () => openServiceModal(_requestDefaultWorkday(), 'lock'));
     }
-    // Pathologists request PTO, call, service and lock changes here; Lake
-    // Forest requests sendouts. Nobody else (Kathleen, gross room,
-    // histology) gets the buttons.
-    newBtn.style.display = (!admin && (canUsePto() || isLakeForest())) ? 'inline-flex' : 'none';
-    newBtn.textContent = isLakeForest() ? 'Sendout' : 'PTO';
-    const newFull = isLakeForest() ? 'New sendout request' : 'New PTO request';
-    newBtn.title = newFull;
-    newBtn.setAttribute('aria-label', newFull);
+    // Pathologists request PTO, call, service and lock changes here. Nobody
+    // else (Kathleen, gross room, histology) gets the buttons.
+    newBtn.style.display = (!admin && canUsePto()) ? 'inline-flex' : 'none';
     const showSchedReq = !admin && canRequestScheduleChange();
     ['requestsPageCallBtn', 'requestsPageSvcBtn', 'requestsPageLockBtn'].forEach(id => {
         document.getElementById(id).style.display = showSchedReq ? 'inline-flex' : 'none';
     });
 
-    // Inject (once) an admin-only button that asks the Lake Forest account
-    // for their sendout dates (files an lf_dates_request aimed at LF).
-    let askLfBtn = document.getElementById('requestsPageAskLfBtn');
-    if (!askLfBtn) {
-        askLfBtn = _requestsPageButton('requestsPageAskLfBtn', 'Ask LF for sendout dates',
-            'Ask Lake Forest for their sendout dates', () => openLfAskModal());
-    }
-    askLfBtn.style.display = admin ? 'inline-flex' : 'none';
-    // The director's single button says what it does; no "New request" label.
+    // The director files no requests: no buttons, no label.
     document.getElementById('requestsPageBtnsLabel').hidden = admin;
     _requestsPageBar().hidden = !Array.from(document.querySelectorAll('#requestsPageBtns .req-new-btn'))
         .some(b => b.style.display !== 'none');
@@ -5821,8 +5739,8 @@ window.__renderRequestsPage = renderRequestsPage;
             _rqPickDay(date);
             // Pathologists file requests from the day, as on the main
             // calendar: its panel offers PTO, call, service and lock. The
-            // director (who decides them) and Lake Forest just pick the day.
-            if (!isAdmin() && !isLakeForest() && canRequestScheduleChange()) openDayDetail(date);
+            // director (who decides them) just picks the day.
+            if (!isAdmin() && canRequestScheduleChange()) openDayDetail(date);
         });
     }
 
@@ -6434,8 +6352,7 @@ function _chAvatar(id, title) {
 // The current tab's entries.
 function _chPool() {
     const meIsPath = (typeof loggedInPathId === 'number');
-    const lfGuest = isLakeForest();
-    const all = _chVisibleEntries().filter(([, c]) => !lfGuest || c.kind === 'lf_sendout');
+    const all = _chVisibleEntries();
     // Affecting me: a recompute that recorded its moves only counts when
     // some of them were mine.
     const mine = meIsPath
@@ -6624,14 +6541,14 @@ function _chDeniedLines(denied) {
 // ── Review state ──
 // "Reviewed up to" is the synced changes seen-time (userSeen/<id>/changes);
 // only Accept moves it. A first-ever sign-in starts it now, so old history
-// stays quiet. Lake Forest reviews sendout entries.
+// stays quiet.
 // (var: sign-in code above may touch these before this line has run.)
 var _chAlertSnooze = 0;   // newest change the alert has already shown this session
 var _chAlertMax = 0;      // newest change in the alert as it shows now
 var _chAlertTableOpen = false;
 
 function _chCanReview() {
-    return typeof loggedInPathId === 'number' || isLakeForest();
+    return typeof loggedInPathId === 'number';
 }
 
 // Waiting for review: { entries (newest first), denied ([key, request]),
@@ -6640,7 +6557,7 @@ function _chUnreviewed() {
     if (!_chCanReview()) return { entries: [], denied: [], maxTs: 0, ts: 0 };
     const ts = _getChangesAckTs();
     const { all, mine } = _chPool();
-    const entries = (isLakeForest() ? all : mine)
+    const entries = mine
         .filter(([, c]) => (c.at || 0) > ts && c.byPathId !== loggedInPathId);
     const denied = Object.entries(requests || {})
         .filter(([, r]) => r && r.status === 'denied' && r.requesterId === loggedInPathId
@@ -6655,7 +6572,7 @@ function _chUnreviewed() {
 // The unreviewed changes as merged lines (changes, then denied requests).
 function _chReviewLines() {
     const u = _chUnreviewed();
-    const pid = isLakeForest() ? null : loggedInPathId;
+    const pid = loggedInPathId;
     const lines = _chGroups(u.entries, false, pid, 'r:').concat(_chDeniedLines(u.denied));
     return { u, pid, lines };
 }
@@ -6672,11 +6589,11 @@ function _chAccept(upTo) {
 }
 
 // ── The page ──
-// Everything the current tab shows: To review (Affecting me, and Lake
-// Forest), then the history by day and type.
+// Everything the current tab shows: To review (Affecting me), then the
+// history by day and type.
 function _chModel() {
     const pool = _chPool();
-    const reviewing = pool.showMine || isLakeForest();
+    const reviewing = pool.showMine;
     const pid = pool.showMine ? loggedInPathId : null;
     const rv = reviewing ? _chReviewLines() : null;
     const pending = new Set(rv ? rv.u.entries.map(([k]) => k) : []);
@@ -6824,11 +6741,8 @@ function renderChangesPage() {
     const meIsPath = (typeof loggedInPathId === 'number');
     if (!meIsPath && activeChangesScope === 'mine') activeChangesScope = 'all';
 
-    // Lake Forest guest: the log is just sendout entries — no Mine/All
-    // split, so the scope tabs are hidden entirely.
-    const lfGuest = isLakeForest();
     const tabsWrap = document.getElementById('changesPageTabs');
-    if (tabsWrap) tabsWrap.style.display = lfGuest ? 'none' : '';
+    if (tabsWrap) tabsWrap.style.display = '';
 
     const m = _chModel();
     const showMine = m.pool.showMine;
@@ -6860,9 +6774,7 @@ function renderChangesPage() {
     _tlRenderMonth(monthEl, _chMonth, _chDecorator(m.lines), { days: selDays, cells: selG ? selG.span.cells : new Set() });
 
     if (m.lines.length === 0) {
-        _tlSetHtml(listEl, `<div class="cf-empty">${lfGuest
-            ? '<span class="split-empty-headline">No sendout updates yet.</span>Lake Forest sendout changes will appear here as they happen.'
-            : showMine
+        _tlSetHtml(listEl, `<div class="cf-empty">${showMine
                 ? '<span class="split-empty-headline">Nothing for you yet.</span>Changes that affect your schedule will appear here. Switch to <strong>All changes</strong> to see team-wide updates.'
                 : '<span class="split-empty-headline">Nothing yet.</span>Schedule changes will appear here as they happen.'}</div>`);
         return;
@@ -7007,7 +6919,7 @@ function _chAlertEl() {
 function _chFillAlert(rv) {
     const back = _chAlertEl();
     const n = rv.lines.length;
-    back.querySelector('#chAlertTitle').textContent = isLakeForest() ? 'Changes to your sendouts' : 'Changes to your schedule';
+    back.querySelector('#chAlertTitle').textContent = 'Changes to your schedule';
     back.querySelector('#chAlertSub').textContent = `Since you last reviewed · ${n} change${n === 1 ? '' : 's'}`;
     back.querySelector('#chAlertList').innerHTML = rv.lines.map(g =>
         `<div class="ch-alert-row" aria-label="${escapeHtml(_chLineLabel(g))}">${_chLineInner(g)}</div>`).join('');
@@ -7152,7 +7064,7 @@ function canEditConferences(pathId) {
     if (id === null || id === undefined) return false;
     if (id === GROSS_ROOM_ID) return false;
     if (id === HISTOLOGY_ID || id === GUEST_ID) return false;
-    if (id === LAKE_FOREST_ID) return false;
+    if (isDelnorId(id)) return false;
     if (id === MANAGER_ID) return true;
     if (isAdmin(id)) return true;
     return !!(conferencePresenters && conferencePresenters[id]);
@@ -10201,20 +10113,6 @@ function cellContent(date) {
     // Pre-cutoff dates render as blank in year view too.
     if (isBeforeEarliest(date)) return null;
 
-    // Lake Forest guest: the only calendar content is sendout days, drawn
-    // with the same square-and-label treatment as call/PTO, badged "LF".
-    if (isLakeForest()) {
-        if (!isLfSendoutDay(date)) return null;
-        return {
-            folks: [],
-            background: '#4E2E85', // matches .lf-sendout banner purple
-            label: 'LF',
-            title: 'Lake Forest sendout',
-            multi: false,
-            count: false,
-        };
-    }
-
     // Check if a specific pathologist is selected in the dropdown
     const filterId = currentPathFilter === 'all' ? null : parseInt(currentPathFilter);
 
@@ -10272,7 +10170,7 @@ function renderYear() {
     // PTO day chips — shown alongside the mode toggle when in PTO mode.
     // Computes used/allotted days per pathologist for the displayed fiscal year.
     let ptoDaysSummaryHtml = '';
-    if (yearMode === 'pto' && !isLakeForest() && pathologists && pathologists.length > 0) {
+    if (yearMode === 'pto' && pathologists && pathologists.length > 0) {
         const fyRange = getFiscalYearRange(ayStart);
         ptoDaysSummaryHtml = `<div class="year-pto-summary">` +
             pathologists.map(p => {
@@ -10299,15 +10197,7 @@ function renderYear() {
       </div>
       ${ptoDaysSummaryHtml}`;
 
-    // Lake Forest guest: no PTO/Call modes and no pathologist roster — the
-    // legend is a single key pill matching the LF sendout squares.
-    const keyHtml = isLakeForest()
-        ? `
-      <div class="key">
-        <span class="key-label">Key</span>
-        <span class="key-pill"><span class="swatch" style="--c:#4E2E85">LF</span>Lake Forest sendout</span>
-      </div>`
-        : `
+    const keyHtml = `
       <div class="key">
         <span class="key-label">Pathologists</span>
         ${pathologists.map(p =>
@@ -10316,23 +10206,23 @@ function renderYear() {
       </div>`;
     let html = `<div class="year-view">
       <div class="year-legend">
-        ${isLakeForest() ? '' : modeTabsHtml}
+        ${modeTabsHtml}
         ${keyHtml}
       </div>`;
 
     // Admin in Call mode: click opens the call-week modal, drag swaps weeks.
-    const callEdit = yearMode === 'call' && isAdmin() && !isLakeForest();
+    const callEdit = yearMode === 'call' && isAdmin();
     // Call/PTO overlaps get a red cell (like the purple holiday cell), in
     // both modes, from the same conflict list as the Conflicts page:
     // accepted ones are quieter. The director sees all; a pathologist sees
     // their own; a single-pathologist filter narrows it to that person.
     const yFilterId = currentPathFilter === 'all' ? null : parseInt(currentPathFilter, 10);
-    const yearCallPto = date => (isLakeForest() || !loggedInPathId) ? [] : callPtoConflictsForDay(date)
+    const yearCallPto = date => !loggedInPathId ? [] : callPtoConflictsForDay(date)
         .filter(c => (isAdmin() || c.pathId === loggedInPathId) && (yFilterId === null || c.pathId === yFilterId));
 
     // PTO mode: admin and pathologists get the PTO day panel (no dragging);
     // Call mode: pathologists get the call request panel.
-    const ptoEdit = yearMode === 'pto' && !isLakeForest() && (isAdmin() || isPathologistAccount());
+    const ptoEdit = yearMode === 'pto' && (isAdmin() || isPathologistAccount());
     const callReq = yearMode === 'call' && !isAdmin() && isPathologistAccount();
 
     // Render 12 months starting from September (month index 8)
@@ -10410,14 +10300,12 @@ function renderYear() {
     });
 
     // Click any day in the year view → open day detail modal (edit PTO /
-    // on-call). Lake Forest instead gets the sendout request modal
-    // prefilled with the clicked day.
+    // on-call).
     main.querySelectorAll('.md').forEach(el => {
         if (el.classList.contains('outside')) return;
         el.addEventListener('click', () => {
             const ds = el.dataset.date;
             if (!ds) return;
-            if (isLakeForest()) { openLfRequestModal(parseDate(ds)); return; }
             if (callEdit) { openCallModal(parseDate(ds)); return; }
             if (ptoEdit) { openPtoDayModal(parseDate(ds)); return; }
             if (callReq) { openCallRequestModal(parseDate(ds)); return; }
@@ -10499,7 +10387,6 @@ function attachDayClickHandlers() {
 }
 
 function openDayDetail(date) {
-    if (isLakeForest()) return; // LF guest: calendar is view-only, no day drill-in
     activeDayDate = date;
     const title = document.getElementById('dayModalTitle');
     const sub = document.getElementById('dayModalSub');
@@ -13084,316 +12971,6 @@ document.getElementById('lfRemove').addEventListener('click', async () => {
     document.getElementById('lfModalBack').classList.remove('open');
 });
 
-// ────────────── LAKE FOREST SENDOUT REQUEST MODAL (LF guest) ──────────────
-// The read-only Lake Forest account can't write flags directly. Instead it
-// files an 'lf_sendout' request — payload { date, scope: 'day'|'week',
-// action: 'add'|'remove' } — that the admin approves or denies from the
-// regular requests queue. The modal reads the current flag state for the
-// chosen date/scope and offers whichever action makes sense.
-let _lfReqAction = null; // 'add' | 'remove' | null (nothing sensible to ask)
-
-function _refreshLfReqModalUi() {
-    const statusEl = document.getElementById('lfReqStatus');
-    const submitBtn = document.getElementById('lfReqSubmit');
-    const v = document.getElementById('lfReqDate').value;
-    _lfReqAction = null;
-
-    if (!v) {
-        statusEl.textContent = 'Pick a date to get started.';
-        statusEl.style.background = 'var(--bg-2)';
-        statusEl.style.color = 'var(--ink-2)';
-        submitBtn.disabled = true;
-        return;
-    }
-
-    const date = parseDate(v);
-    const scope = document.querySelector('input[name="lfReqScope"]:checked').value;
-    const dayOn = _lfDayFlag(date);
-    const weekOn = _lfWeekFlag(date);
-    const cs = getCallCycleStart(date);
-    const ce = getCallCycleEnd(cs);
-    const weekLabel = `${MONTHS_SHORT[cs.getMonth()]} ${cs.getDate()} – ${MONTHS_SHORT[ce.getMonth()]} ${ce.getDate()}, ${ce.getFullYear()}`;
-
-    if (scope === 'day') {
-        if (dayOn) {
-            _lfReqAction = 'remove';
-            statusEl.textContent = 'This day is currently a sendout day. Submit to request its removal.';
-            submitBtn.textContent = 'Request removal for this day';
-        } else if (weekOn) {
-            statusEl.textContent = `The full call week (${weekLabel}) is flagged — switch to "Full call week" to request removal.`;
-            submitBtn.textContent = 'Submit request';
-        } else {
-            _lfReqAction = 'add';
-            statusEl.textContent = 'Not currently a sendout day. Submit to request it be added.';
-            submitBtn.textContent = 'Request sendout for this day';
-        }
-    } else {
-        if (weekOn) {
-            _lfReqAction = 'remove';
-            statusEl.textContent = `The call week of ${weekLabel} is currently flagged. Submit to request its removal.`;
-            submitBtn.textContent = 'Request removal for full week';
-        } else {
-            _lfReqAction = 'add';
-            statusEl.textContent = `Submit to request sendout for every day in the call week of ${weekLabel}.`;
-            submitBtn.textContent = 'Request sendout for full week';
-        }
-    }
-    statusEl.style.background = _lfReqAction ? 'var(--bg-2)' : 'var(--accent-soft)';
-    statusEl.style.color = 'var(--ink-2)';
-    submitBtn.disabled = !_lfReqAction;
-}
-
-function openLfRequestModal(date) {
-    if (!isLakeForest()) return;
-    document.getElementById('lfReqDate').value = fmt(date || today);
-    document.getElementById('lfReqScopeDay').checked = true;
-    document.getElementById('lfReqNote').value = '';
-    _refreshLfReqModalUi();
-    document.getElementById('lfReqModalBack').classList.add('open');
-}
-
-document.getElementById('lfReqDate').addEventListener('change', _refreshLfReqModalUi);
-document.querySelectorAll('input[name="lfReqScope"]').forEach(radio => {
-    radio.addEventListener('change', _refreshLfReqModalUi);
-});
-document.getElementById('lfReqCancel').addEventListener('click', () => {
-    document.getElementById('lfReqModalBack').classList.remove('open');
-});
-document.getElementById('lfReqModalBack').addEventListener('click', e => {
-    if (e.target.id === 'lfReqModalBack') e.target.classList.remove('open');
-});
-document.getElementById('lfReqSubmit').addEventListener('click', async () => {
-    if (!isLakeForest() || !_lfReqAction) return;
-    const v = document.getElementById('lfReqDate').value;
-    if (!v) return;
-    const scope = document.querySelector('input[name="lfReqScope"]:checked').value;
-    const note = document.getElementById('lfReqNote').value;
-    const ok = await submitRequest('lf_sendout', {
-        date: v,
-        scope: scope,
-        action: _lfReqAction,
-    }, note);
-    if (ok) document.getElementById('lfReqModalBack').classList.remove('open');
-});
-
-// ────────────── LAKE FOREST DATES ASK MODAL (admin) ──────────────
-// Admin files an 'lf_dates_request' aimed at the Lake Forest account —
-// payload { start?, end?, aboutName?, aboutRequestKey? } — asking LF to
-// provide their sendout dates. LF responds with regular lf_sendout requests
-// and then marks the ask complete. Opened standalone from the Requests page
-// or pre-filled from a PTO request card.
-let _lfAskAbout = null; // { aboutName, aboutRequestKey } carried into payload
-
-function openLfAskModal(prefill) {
-    if (!isAdmin()) return;
-    prefill = prefill || {};
-    _lfAskAbout = prefill.aboutName
-        ? { aboutName: prefill.aboutName, aboutRequestKey: prefill.aboutRequestKey || null }
-        : null;
-    document.getElementById('lfAskStart').value = prefill.start || '';
-    document.getElementById('lfAskEnd').value = prefill.end || '';
-    document.getElementById('lfAskNote').value = '';
-    const ctx = document.getElementById('lfAskContext');
-    if (_lfAskAbout) {
-        ctx.textContent = `Re: ${_lfAskAbout.aboutName}'s PTO request.`;
-        ctx.style.display = '';
-    } else {
-        ctx.style.display = 'none';
-    }
-    document.getElementById('lfAskModalBack').classList.add('open');
-}
-
-// Pre-filled variant launched from a PTO request card: seed the covering
-// dates from the request's window and tag who it's about.
-function openLfAskModalForRequest(reqKey) {
-    const req = requests[reqKey];
-    if (!req) return;
-    let start = null, end = null;
-    if (req.type === 'pto_add') {
-        start = req.payload.start;
-        end = req.payload.end;
-    } else if (req.type === 'pto_remove') {
-        const v = vacations.find(x => x.key === req.payload.vacationKey);
-        if (v) { start = fmt(v.start); end = fmt(v.end); }
-    }
-    openLfAskModal({
-        start: start,
-        end: end,
-        aboutName: _pathName(req.requesterId).replace(/^Dr\. /, ''),
-        aboutRequestKey: reqKey,
-    });
-}
-
-document.getElementById('lfAskCancel').addEventListener('click', () => {
-    document.getElementById('lfAskModalBack').classList.remove('open');
-});
-document.getElementById('lfAskModalBack').addEventListener('click', e => {
-    if (e.target.id === 'lfAskModalBack') e.target.classList.remove('open');
-});
-document.getElementById('lfAskSubmit').addEventListener('click', async () => {
-    if (!isAdmin()) return;
-    let start = document.getElementById('lfAskStart').value || null;
-    let end = document.getElementById('lfAskEnd').value || null;
-    // Single date filled in either slot → treat as a one-day window;
-    // reversed range → swap.
-    if (start && !end) end = start;
-    if (!start && end) start = end;
-    if (start && end && end < start) { const t = start; start = end; end = t; }
-    const payload = { start: start, end: end };
-    if (_lfAskAbout) {
-        payload.aboutName = _lfAskAbout.aboutName;
-        if (_lfAskAbout.aboutRequestKey) payload.aboutRequestKey = _lfAskAbout.aboutRequestKey;
-    }
-    const note = document.getElementById('lfAskNote').value;
-    const ok = await submitRequest('lf_dates_request', payload, note, {
-        targetId: LAKE_FOREST_ID,
-        toast: 'Request sent to Lake Forest.',
-    });
-    if (ok) {
-        document.getElementById('lfAskModalBack').classList.remove('open');
-        // Fire-and-forget: toasts its own outcome, no-op if not configured.
-        notifyLfAskByEmail(payload, note);
-    }
-});
-
-// ────────────── EMAIL NOTIFICATIONS (EmailJS) ──────────────
-// Browser-side email via the EmailJS REST API — no server. Config lives at
-// scheduler/emailConfig (admin-edited under Settings → Email notifications);
-// sending is active only when all four fields are present. The EmailJS
-// template is expected to use {{to_email}} as its "To Email" and render
-// {{subject}} / {{message}} / {{requested_by}} / {{app_url}}.
-
-function emailConfigComplete() {
-    const c = emailConfig || {};
-    return !!(c.serviceId && c.templateId && c.publicKey && c.lfEmail);
-}
-
-async function sendEmailViaEmailJs(templateParams) {
-    if (!emailConfigComplete()) return false;
-    try {
-        const res = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                service_id: emailConfig.serviceId,
-                template_id: emailConfig.templateId,
-                user_id: emailConfig.publicKey,
-                template_params: templateParams,
-            }),
-        });
-        if (!res.ok) {
-            console.error('EmailJS send failed:', res.status, await res.text());
-            return false;
-        }
-        return true;
-    } catch (err) {
-        console.error('EmailJS send error:', err);
-        return false;
-    }
-}
-
-// Compose + send the "sendout dates requested" notification for a just-filed
-// lf_dates_request ask. Silent no-op when email isn't configured.
-async function notifyLfAskByEmail(payload, note) {
-    if (!emailConfigComplete()) return;
-    const who = _pathName(loggedInPathId).replace(/^Dr\. /, '');
-    const range = (payload.start && payload.end)
-        ? _reqDateRange(payload.start, payload.end) : null;
-    let message = `${who} has requested your Lake Forest sendout dates`
-        + (range ? ` covering ${range}` : '')
-        + (payload.aboutName ? ` (re: ${payload.aboutName}'s PTO)` : '')
-        + '.';
-    if (note && note.trim()) message += `\n\nNote: "${note.trim()}"`;
-    message += '\n\nSign in to the scheduler and open the Requests page to respond.';
-
-    const ok = await sendEmailViaEmailJs({
-        to_email: emailConfig.lfEmail,
-        subject: 'Lake Forest sendout dates requested',
-        message: message,
-        requested_by: who,
-        app_url: /^https?:$/.test(location.protocol) ? location.href : '',
-    });
-    if (ok) {
-        showToast('Email notification sent to ' + emailConfig.lfEmail + '.');
-    } else {
-        showToast('Request saved, but the email notification failed — check Settings → Email notifications.', { type: 'error' });
-    }
-}
-
-// ── Settings section (admin only) ──
-const EMAIL_CFG_FIELDS = {
-    emailCfgServiceId: 'serviceId',
-    emailCfgTemplateId: 'templateId',
-    emailCfgPublicKey: 'publicKey',
-    emailCfgLfEmail: 'lfEmail',
-};
-
-function renderEmailSettings() {
-    const section = document.getElementById('emailSection');
-    if (!section) return;
-    if (!isAdmin()) {
-        section.style.display = 'none';
-        return;
-    }
-    section.style.display = '';
-
-    Object.entries(EMAIL_CFG_FIELDS).forEach(([elId, key]) => {
-        const el = document.getElementById(elId);
-        // Don't yank a value out from under the admin mid-type; the field
-        // refreshes on the next render after its change commits.
-        if (!el || document.activeElement === el) return;
-        el.value = (emailConfig && emailConfig[key]) || '';
-    });
-
-    const status = document.getElementById('emailCfgStatus');
-    const testBtn = document.getElementById('emailCfgTestBtn');
-    const ready = emailConfigComplete();
-    if (status) {
-        status.textContent = ready
-            ? 'Active — Lake Forest will be emailed when you request sendout dates.'
-            : 'Inactive — fill in all four fields to enable notifications.';
-        status.classList.toggle('is-active', ready);
-    }
-    if (testBtn) testBtn.disabled = !ready;
-}
-
-Object.entries(EMAIL_CFG_FIELDS).forEach(([elId, key]) => {
-    const el = document.getElementById(elId);
-    if (!el) return;
-    el.addEventListener('change', async () => {
-        if (!isAdmin()) return;
-        const val = el.value.trim();
-        try {
-            await db.ref('scheduler/emailConfig/' + key).set(val || null);
-        } catch (err) {
-            console.error('emailConfig save error:', err);
-            showToast('Failed to save email setting: ' + (err.message || err), { type: 'error' });
-        }
-    });
-});
-
-const _emailTestBtn = document.getElementById('emailCfgTestBtn');
-if (_emailTestBtn) {
-    _emailTestBtn.addEventListener('click', async () => {
-        if (!isAdmin() || !emailConfigComplete()) return;
-        _emailTestBtn.disabled = true;
-        _emailTestBtn.textContent = 'Sending…';
-        const ok = await sendEmailViaEmailJs({
-            to_email: emailConfig.lfEmail,
-            subject: 'Test — scheduler email notifications',
-            message: 'This is a test email from the Pathology Group Schedule app.\n\nIf you are reading this, email notifications are set up correctly.',
-            requested_by: _pathName(loggedInPathId).replace(/^Dr\. /, ''),
-            app_url: /^https?:$/.test(location.protocol) ? location.href : '',
-        });
-        _emailTestBtn.textContent = 'Send test email';
-        _emailTestBtn.disabled = !emailConfigComplete();
-        showToast(ok
-            ? 'Test email sent to ' + emailConfig.lfEmail + '.'
-            : 'Test email failed — check the IDs against your EmailJS dashboard (details in the browser console).',
-            ok ? {} : { type: 'error' });
-    });
-}
-
 // ────────────── NATALIE PTO MODAL (Gross Room + admin) ──────────────
 // Scopes: day / week (Mon–Fri, skipping holidays) / range — all resolve to
 // per-day flags under scheduler/natalieptoDays/<YYYY-MM-DD>; no effect on
@@ -15268,17 +14845,9 @@ document.getElementById('exportDownload').addEventListener('click', () => {
             const b = e.target.closest('.seg-btn');
             if (!b) return;
             const v = b.dataset.value;
-            // Lake Forest's choice lands in its own field so it never
-            // clobbers a pathologist's saved default on a shared browser.
-            if (isLakeForest()) {
-                if (!VALID_LF_DEFAULT_VIEWS.includes(v)) return;
-                if (settings.lfDefaultView === v) return;
-                settings.lfDefaultView = v;
-            } else {
-                if (!VALID_DEFAULT_VIEWS.includes(v)) return;
-                if (settings.defaultView === v) return;
-                settings.defaultView = v;
-            }
+            if (!VALID_DEFAULT_VIEWS.includes(v)) return;
+            if (settings.defaultView === v) return;
+            settings.defaultView = v;
             saveSettings();
             applySettings();
         });
@@ -15355,7 +14924,6 @@ document.getElementById('exportDownload').addEventListener('click', () => {
     // Switch the visible "page": schedule shows toolbar+main; others show
     // their page-shell; settings is the full settings page.
     function setPage(page) {
-        if (isLakeForest() && page === 'tracking') page = 'schedule'; // LF guest: no tracking page
         // Kathleen / gross room / histology: no Requests page (once signed in).
         if (page === 'requests' && loggedInPathId !== null && !canSeeRequestsPage()) page = 'schedule';
         // Case distribution is the director's alone (for now).

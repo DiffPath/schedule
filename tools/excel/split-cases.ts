@@ -13,8 +13,9 @@
 // Sheets: Cases (paste Epic's case log at A1), Assignments (the result),
 // Settings (B1 = caseApi address, B2 = key).
 //
-// Paste the case log at Cases!A1 (the automation does this) and click
-// "Split cases"; Cases is cleared for the next list. Assignments can't be
+// Paste the case log at Cases!A1, over the label there (or the automation
+// pastes it below the label, at A2), and click "Split cases"; Cases is
+// cleared for the next list. Assignments can't be
 // changed by hand (the director, Nov 2026): the split is the split. The
 // same list pasted again gives the same split and replaces its record
 // instead of counting it twice.
@@ -809,7 +810,15 @@ class Splitter {
 }
 
 // -- Excel ----------------------------------------------------------------
-const RUN_MARK = '#RUN';
+// The label kept at Cases!A1. By hand (or with the Load case log add-in) the
+// list goes over it at A1. The case assignment automation
+// (tools/autohotkey/assign-cases.ahk) copies A1 and pastes below it only when
+// it finds this label, so it can't paste onto the wrong sheet. Its paste is
+// "#RUN <stamp>", the list, then "#END": anything below #END (an earlier,
+// longer list) is ignored. The stamp comes back at Assignments!A2, so the
+// automation knows the result it copies is this run's (as Split Delnor).
+const PASTE_LABEL = 'Paste the case log here, at A1.';
+const RUN_MARK = '#RUN', END_MARK = '#END';
 const OUT_HEAD = ['Seq', 'Case', 'Pathologist', 'Typed in Epic', 'Minutes', 'Specimens', 'Note'];
 // Older versions kept a copy for the case assignment automation (tabled,
 // Nov 2026) on this sheet, under this name; removed when found.
@@ -836,11 +845,20 @@ async function main(workbook: ExcelScript.Workbook) {
     const out = sheet(workbook, 'Assignments'), settings = sheet(workbook, 'Settings');
     const { url, key } = api(workbook);
 
-    // The list on Cases (a first line "#RUN <stamp>", from the tabled
-    // automation, is skipped).
+    // The list on Cases, without the label, the automation's stamp line
+    // (near the top) and anything from #END on.
     let raw = texts(cases);
-    if (raw.length && String(raw[0][0] || '').indexOf(RUN_MARK) === 0) raw = raw.slice(1);
-    if (!raw.some(r => r.some(c => String(c).trim().length > 0))) throw new Error('Paste the case log at Cases!A1 first.');
+    if (raw.length && String(raw[0][0] || '').trim() === PASTE_LABEL) raw = raw.slice(1);
+    let run = '';
+    const runAt = raw.findIndex(r => String(r[0] || '').trim().indexOf(RUN_MARK) === 0);
+    if (runAt >= 0 && runAt < 5) { run = String(raw[runAt][0]).trim(); raw = raw.slice(runAt + 1); }
+    const end = raw.findIndex(r => String(r[0] || '').trim() === END_MARK);
+    if (end >= 0) raw = raw.slice(0, end);
+    if (!raw.some(r => r.some(c => String(c).trim().length > 0))) {
+        cases.getRange('A1').setValue(PASTE_LABEL);
+        cases.activate();
+        throw new Error('Paste the case log at Cases!A1 first.');
+    }
     const lastSig = settings.getRange('B5').getText(), lastKey = settings.getRange('B6').getText();
 
     // What the split needs, from the app (no PHI goes there). The last
@@ -874,6 +892,7 @@ async function main(workbook: ExcelScript.Workbook) {
     out.getRange('A3').getResizedRange(rows.length - 1, OUT_HEAD.length - 1).setValues(rows);
     out.getRange('C:C').getDataValidation().clear();    // older versions had a pathologist dropdown here
     out.getRange('A3:G3').getFormat().getFont().setBold(true);
+    out.getRange('A2').setValue(run);
 
     const unassigned = sp.cases.filter(c => c.assigned === null && !sp.outside(c)).length;
     const preset = sp.cases.filter(c => !!c.preset).length;
@@ -905,6 +924,7 @@ async function main(workbook: ExcelScript.Workbook) {
     }
     settings.getRange('B5:B6').setValues([[sig], [recordKey || (sameList ? lastKey : '')]]);
     cases.getRange().clear(ExcelScript.ClearApplyTo.contents);
+    cases.getRange('A1').setValue(PASTE_LABEL);
 
     const status = sp.cases.length + ' cases split for ' + day.date
         + (preset ? ' (' + preset + ' already assigned in Epic, kept)' : '')
@@ -914,5 +934,6 @@ async function main(workbook: ExcelScript.Workbook) {
     out.getRange('A1').getFormat().getFont().setBold(true);
     out.getRange('A:M').getFormat().autofitColumns();
     out.activate();
+    out.getRange('A2').select();    // the automation copies from here
     console.log(status);
 }

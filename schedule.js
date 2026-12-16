@@ -8852,9 +8852,10 @@ function renderDay() {
       </div>`;
     }
     // Delnor sendout: a requested day someone at Delnor signed up for.
-    if (typeof delnorSendoutDay === 'function' && delnorSendoutDay(d)) {
-        rows += `<div class="wd-row dn-sendout" title="Delnor sendout: ${escapeHtml(delnorOnDay(d).map(r => r.name).join(', '))}">
-            <span class="lf-label">Delnor sendout</span>
+    const dnBar = typeof delnorSendoutInfo === 'function' ? delnorSendoutInfo(d) : null;
+    if (dnBar) {
+        rows += `<div class="wd-row dn-sendout" title="${escapeHtml(dnBar.title)}">
+            <span class="lf-label">${escapeHtml(dnBar.label)}</span>
           </div>`;
     }
 
@@ -8947,9 +8948,10 @@ function renderWeek() {
             <span class="lf-label">Lake Forest sendout</span>
           </div>`;
         }
-        if (typeof delnorSendoutDay === 'function' && delnorSendoutDay(d)) {
-            rows += `<div class="wd-row dn-sendout" title="Delnor sendout: ${escapeHtml(delnorOnDay(d).map(r => r.name).join(', '))}">
-                <span class="lf-label">Delnor sendout</span>
+        const dnBar = typeof delnorSendoutInfo === 'function' ? delnorSendoutInfo(d) : null;
+        if (dnBar) {
+            rows += `<div class="wd-row dn-sendout" title="${escapeHtml(dnBar.title)}">
+                <span class="lf-label">${escapeHtml(dnBar.label)}</span>
               </div>`;
         }
 
@@ -10036,10 +10038,11 @@ function monthCellRowsHtml(date, inMonth, people, decorate) {
           </div>`;
     }
     if (inMonth) {
-        if (typeof delnorSendoutDay === 'function' && delnorSendoutDay(date)) {
-            rows += `<div class="wd-row dn-sendout" title="Delnor sendout: ${escapeHtml(delnorOnDay(date).map(r => r.name).join(', '))}">
-                <span class="lf-label lf-label-full">Delnor sendout</span>
-                <span class="lf-label lf-label-abbr">Delnor</span>
+        const dnBar = typeof delnorSendoutInfo === 'function' ? delnorSendoutInfo(date) : null;
+        if (dnBar) {
+            rows += `<div class="wd-row dn-sendout" title="${escapeHtml(dnBar.title)}">
+                <span class="lf-label lf-label-full">${escapeHtml(dnBar.label)}</span>
+                <span class="lf-label lf-label-abbr">${escapeHtml(dnBar.abbr)}</span>
               </div>`;
         }
     }

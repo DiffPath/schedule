@@ -18,7 +18,7 @@
 
 const ACC_RE = /^[A-Z]{1,5}-?\d{2,4}-\d{1,8}$/i;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const ID_RE = /^(\d{1,4}|l:[-\w]{1,40}|d:[-\w]{1,40})$/;
+const ID_RE = /^(\d{1,4}|l:[-\w]{1,40}|d:[-\w]{1,40}|cdh)$/;
 const KEY_RE = /^[-\w]{1,40}$/;
 const CENTRAL = new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/Chicago', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', hourCycle: 'h23',
@@ -53,7 +53,7 @@ const arrMap = o => {
 function shapeTeam(team) {
     return arr(team).map(t => ({
         id: String(t.id), name: t.name || '', short: t.short || '', epic: t.epic || '',
-        svcIds: arr(t.svcIds), svc: t.svc || '', share: Number(t.share) || 0, locum: !!t.locum, delnor: !!t.delnor,
+        svcIds: arr(t.svcIds), svc: t.svc || '', share: Number(t.share) || 0, locum: !!t.locum, delnor: !!t.delnor, cdh: !!t.cdh,
     }));
 }
 function shapeTypes(types) {
@@ -62,7 +62,7 @@ function shapeTypes(types) {
         minutes: Number(t.minutes) || 0,
         addMinutes: t.addMinutes === undefined || t.addMinutes === null ? null : Number(t.addMinutes),
         slides: t.slides === undefined || t.slides === null ? null : Number(t.slides),
-        codes: arr(t.codes), services: t.services || null, readers: t.readers || null, delnor: !!t.delnor,
+        codes: arr(t.codes), services: t.services || null, readers: t.readers || null, delnor: !!t.delnor, cdh: !!t.cdh,
     }));
 }
 function shapeConstants(k) {

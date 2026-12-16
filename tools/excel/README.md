@@ -30,8 +30,9 @@ who's working, their services and the case types, and receives each pathologist'
 
 ## Every day
 
-- Export Epic's case log, then either Home → **Load case log** → choose the file, or open it and paste
-  it at `Cases!A1`. Click **Split cases**, then assign in Epic from **Assignments** ("Typed in Epic" is
+- Export Epic's case log and get it onto `Cases!A1`: Home → **Load case log** → choose the file; or,
+  where add-ins are blocked, the same page in a browser tab (below) copies it for you to paste; or open
+  it and paste it by hand. Click **Split cases**, then assign in Epic from **Assignments** ("Typed in Epic" is
   the name to enter).
 - Cases Epic already shows assigned (the log's **Assigned Users** column, typically frozens and EBUS) keep
   that pathologist: the Staff Pathologist line if there is one, otherwise the pathologist on the case (the
@@ -49,6 +50,13 @@ who's working, their services and the case types, and receives each pathologist'
   stretch first, then the piece of a remaining stretch that best fills the gap. It lands within 5% of the
   quarter (at least 10 minutes), so 25-26% rather than exactly 25%; when fewer ticked cases come in than a
   quarter, Delnor gets all of them.
+- CDH days (CDH picked in one of the day's slots on the app's Delnor sheet): Delnor and CDH together take
+  one full-time pathologist's share, a third of the day with two of ours and a quarter with three. They
+  split it half and half, or CDH takes all of it when no one from Delnor signed up. Delnor's half is
+  picked first, from Delnor-ticked types, the same way as above. CDH's half is picked next from what's left,
+  from types ticked for CDH or Delnor (Assign → Case types → CDH). All of CDH's cases go to its one
+  pathologist (Ajay Patel; name and "Typed in Epic" are under Delnor pathologists on the Delnor page).
+  Needs the caseApi function deployed after Dec 2026: older ones drop the CDH flags.
 - A plain "Lymph node" that is the only specimen on its case (an excision biopsy, usually worked up) is
   priced as the app's **Lymph node, on its own** case type, not **Lymph node, with other specimens** (nodes sent with a
   resection). Edit its minutes on Cases -> Case types in the app; without that type, lone nodes price as before.
@@ -68,8 +76,11 @@ panel: choose the downloaded .xlsx (or drop it on the panel), and the log lands 
   no network calls); it is never uploaded. Only the add-in's own code comes from the web, from this
   repo's GitHub Pages site (`https://diffpath.github.io/schedule/addin/`).
 - The export password is typed in the panel; *Remember on this computer* keeps it in that browser.
-- Opened outside Excel (the taskpane.html address in a browser), the panel only shows what it would put
-  on the sheet: a way to try a log without touching the workbook.
+- **Where add-ins are blocked**, open the same page in an ordinary browser tab:
+  `https://diffpath.github.io/schedule/addin/taskpane.html` (bookmark it). Choose the log there and it is
+  copied, in Excel's own clipboard format (multi-line cells stay one cell, everything stays text); click
+  `Cases!A1` (or `Delnor cases!A2`), Ctrl+V, Split cases. It also shows the rows it read. If the browser
+  won't copy straight away, it says so and a **Copy** button does it.
 - Handles both kinds of password protection Excel writes (Agile and Standard) and unprotected files;
   not old .xls files.
 

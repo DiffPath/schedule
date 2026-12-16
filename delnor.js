@@ -27,10 +27,22 @@
 //                                            Firebase console)
 //   scheduler/delnor/requested/<YYYY-MM-DD>  true             the director asked for a sendout
 //   scheduler/delnor/slots/<YYYY-MM-DD>/<n>  rid              n = 1..DELNOR_SLOTS
+//                                            ('cdh': CDH, below)
+//   scheduler/delnor/cdh                     { name?, epic? }  CDH's pathologist
+//                                            (default Ajay Patel; the director's)
+//
+// CDH (the director, Dec 2026): on some days, usually when only two of ours
+// are working, cases also go to CDH. CDH is one more choice in the slots'
+// list; a day with CDH in a slot sends one pathologist's share of the day,
+// half to Delnor's sign-ups and half to CDH (all of it to CDH when no one
+// from Delnor signed up). All of CDH's cases go to its one pathologist.
 
 const DELNOR_START = '2026-11-30';
 const DELNOR_SLOTS = 3;
+const DELNOR_CDH = 'cdh';                 // the slot value meaning CDH
+const DELNOR_CDH_DEFAULT = 'Ajay Patel';
 let delnorRoster = {};
+let delnorCdhInfo = {};
 let delnorSlots = {};
 let delnorRequested = {};
 let delnorReady = false;
@@ -42,6 +54,7 @@ regListener('scheduler/delnor', snap => {
     delnorRoster = v.roster || {};
     delnorSlots = v.slots || {};
     delnorRequested = v.requested || {};
+    delnorCdhInfo = v.cdh || {};
     delnorReady = true;
     // Delnor's pathologists load nothing else: the sheet arriving is the
     // app being ready (the sidebar shows who is signed in and the page).
@@ -73,14 +86,42 @@ function delnorIsSlotDay(date) {
 
 // The main schedule's "Delnor sendout" bar: requested, and someone signed up.
 function delnorSendoutDay(date) {
-    return delnorOnDay(date).length > 0;
+    return delnorOnDay(date).length > 0 || delnorCdhOnDay(date);
 }
 
 function delnorLastName(name) {
     return String(name || '').replace(/^Dr\.?\s*/i, '').trim().split(/\s+/).pop() || String(name || '');
 }
 
-// Who is signed up on a day: [{ rid, name, epic }], in slot order, no repeats.
+// CDH's pathologist: { name, epic } (epic blank = last name).
+function delnorCdh() {
+    return { name: String(delnorCdhInfo.name || '').trim() || DELNOR_CDH_DEFAULT, epic: String(delnorCdhInfo.epic || '').trim() };
+}
+
+// A day with CDH in one of its slots.
+function delnorCdhOnDay(date) {
+    if (!date || !delnorIsSlotDay(date)) return false;
+    return Object.values(delnorSlots[fmt(date)] || {}).includes(DELNOR_CDH);
+}
+
+// The main schedule's bar for a sendout day: { label, abbr, title }, or
+// null when nobody is signed up.
+function delnorSendoutInfo(date) {
+    const who = delnorOnDay(date).map(r => r.name), cdh = delnorCdhOnDay(date);
+    if (!who.length && !cdh) return null;
+    const label = who.length && cdh ? 'Delnor + CDH' : cdh ? 'CDH' : 'Delnor';
+    if (cdh) who.push('CDH (' + delnorCdh().name + ')');
+    return { label: label + ' sendout', abbr: label, title: label + ' sendout: ' + who.join(', ') };
+}
+
+// What a slot value shows: a roster name, CDH, or '' (nobody / removed).
+function _dnSlotName(rid) {
+    if (rid === DELNOR_CDH) return 'CDH · ' + delnorCdh().name;
+    return rid && delnorRoster[rid] ? delnorRoster[rid].name : '';
+}
+
+// Who is signed up on a day: [{ rid, name, epic }], in slot order, no
+// repeats; Delnor's pathologists only (CDH: delnorCdhOnDay).
 function delnorOnDay(date) {
     if (!date || !delnorIsSlotDay(date)) return [];
     const day = delnorSlots[fmt(date)] || {};
@@ -154,13 +195,14 @@ function _dnMonthLabel(m) {
 // day. Read-only accounts just see the name.
 function _dnSlotHtml(dk, n, day) {
     const rid = day[n] || '';
-    const person = rid && delnorRoster[rid];
+    const shown = _dnSlotName(rid);
+    const filled = shown ? ' is-filled' + (rid === DELNOR_CDH ? ' is-cdh' : '') : '';
     if (!_dnCanEdit()) {
-        return `<div class="dn-slot${person ? ' is-filled' : ''}">${person ? escapeHtml(person.name) : 'Open'}</div>`;
+        return `<div class="dn-slot${filled}">${shown ? escapeHtml(shown) : 'Open'}</div>`;
     }
     const label = `Slot ${n}, ${_cfDayShort(parseDate(dk))}`;
-    return `<input type="text" class="dn-slot dn-input${person ? ' is-filled' : ''}" data-dn-day="${dk}" data-dn-slot="${n}" data-rid="${person ? escapeHtml(rid) : ''}"
-        value="${person ? escapeHtml(person.name) : ''}" placeholder="Open" role="combobox" aria-autocomplete="list" aria-expanded="false"
+    return `<input type="text" class="dn-slot dn-input${filled}" data-dn-day="${dk}" data-dn-slot="${n}" data-rid="${shown ? escapeHtml(rid) : ''}"
+        value="${escapeHtml(shown)}" placeholder="Open" role="combobox" aria-autocomplete="list" aria-expanded="false"
         aria-controls="dnSuggest" autocomplete="off" spellcheck="false" aria-label="${escapeHtml(label)}">`;
 }
 
@@ -171,10 +213,12 @@ function _dnNorm(s) {
 }
 
 // Roster names for typed text: every typed word starts a word of the name,
-// in any order ("sm", "jane s", "dr smith", "whit"). Blank: everyone.
+// in any order ("sm", "jane s", "dr smith", "whit"). Blank: everyone. CDH
+// comes last, found by "cdh" or its pathologist's name.
 function _dnMatches(text, exclude) {
     const q = _dnNorm(text).split(' ').filter(Boolean);
-    return delnorRosterList().filter(r => !exclude.has(r.rid)).filter(r => {
+    const cdh = { rid: DELNOR_CDH, name: _dnSlotName(DELNOR_CDH) };
+    return [...delnorRosterList(), cdh].filter(r => !exclude.has(r.rid)).filter(r => {
         const words = _dnNorm(r.name).split(' ');
         return q.every(t => words.some(w => w.startsWith(t)));
     });
@@ -226,13 +270,16 @@ function _dnDrawSuggest() {
     const people = _dnSug.items.filter(it => it.kind === 'person').length;
     let firstExtra = true;
     el.innerHTML = _dnSug.items.map((it, i) => {
-        const label = it.kind === 'person' ? escapeHtml(it.name) : it.kind === 'clear' ? 'Clear this slot' : 'Add a pathologist…';
+        const cdh = it.kind === 'person' && it.rid === DELNOR_CDH;
+        const label = cdh ? `<b>CDH</b><span class="dn-opt-sub"> · ${escapeHtml(delnorCdh().name)}</span>`
+            : it.kind === 'person' ? escapeHtml(it.name) : it.kind === 'clear' ? 'Clear this slot' : 'Add a pathologist…';
         const extra = it.kind !== 'person';
-        const cls = 'dn-opt' + (i === _dnSug.hi ? ' is-hi' : '') + (extra ? ' dn-opt-extra' : '') + (extra && firstExtra ? ' dn-opt-first-extra' : '');
+        const cls = 'dn-opt' + (i === _dnSug.hi ? ' is-hi' : '') + (extra ? ' dn-opt-extra' : '') + (extra && firstExtra ? ' dn-opt-first-extra' : '')
+            + (cdh ? ' dn-opt-cdh' : '');
         if (extra) firstExtra = false;
         return `<div class="${cls}" role="option" id="dnOpt${i}" data-i="${i}" aria-selected="${i === _dnSug.hi}">${label}</div>`;
     }).join('') + (_dnSug.note ? `<div class="dn-opt-note">${escapeHtml(_dnSug.note)}</div>`
-        : typed && !people ? '<div class="dn-opt-note">No Delnor pathologist matches</div>' : '');
+        : typed && !people ? '<div class="dn-opt-note">No Delnor pathologist or CDH matches</div>' : '');
     el.hidden = false;
     input.setAttribute('aria-expanded', 'true');
     if (_dnSug.hi >= 0) input.setAttribute('aria-activedescendant', 'dnOpt' + _dnSug.hi); else input.removeAttribute('aria-activedescendant');
@@ -254,9 +301,10 @@ function _dnCloseSuggest() {
 // Put a name (or nobody) in a slot, show it, and save it.
 function _dnAccept(input, rid) {
     rid = rid || '';
-    input.value = rid && delnorRoster[rid] ? delnorRoster[rid].name : '';
+    input.value = _dnSlotName(rid);
     input.dataset.typed = '';
     input.classList.toggle('is-filled', !!rid);
+    input.classList.toggle('is-cdh', rid === DELNOR_CDH);
     if ((input.dataset.rid || '') !== rid) {
         input.dataset.rid = rid;
         _dnSetSlot(input.dataset.dnDay, Number(input.dataset.dnSlot), rid);
@@ -293,7 +341,7 @@ function _dnChoose(i, moveOn) {
     if (it.kind === 'add') {
         const dk = input.dataset.dnDay, n = Number(input.dataset.dnSlot);
         _dnCloseSuggest();
-        input.value = input.dataset.rid && delnorRoster[input.dataset.rid] ? delnorRoster[input.dataset.rid].name : '';
+        input.value = _dnSlotName(input.dataset.rid);
         input.dataset.typed = '';
         input.blur();
         _dnOpenAdd(dk, n);
@@ -341,7 +389,7 @@ function _dnMonthHtml(month) {
             const isToday = fmt(today) === dk;
             const holiday = inMonth && getFederalHoliday(day);
             const slots = slotDay ? (delnorSlots[dk] || {}) : null;
-            const filled = slots ? Object.values(slots).filter(rid => rid && delnorRoster[rid]).length : 0;
+            const filled = slots ? Object.values(slots).filter(rid => _dnSlotName(rid)).length : 0;
             const req = canReq && isAdmin()
                 ? `<label class="dn-req" title="Ask Delnor's pathologists to sign up for this day"><input type="checkbox" data-dn-req="${dk}"${slotDay ? ' checked' : ''}>Sendout</label>` : '';
             const right = slotDay ? `<span class="dn-count${filled === DELNOR_SLOTS ? ' is-full' : ''}">${filled}/${DELNOR_SLOTS}</span>`
@@ -405,6 +453,7 @@ function _dnSetRequested(input) {
     const cancel = () => db.ref('scheduler/delnor').update({ ['requested/' + dk]: null, ['slots/' + dk]: null })
         .catch(err => showToast('Could not save: ' + err.message, { type: 'error' }));
     const who = delnorOnDay(parseDate(dk));
+    if (delnorCdhOnDay(parseDate(dk))) who.push({ name: 'CDH (' + delnorCdh().name + ')' });
     if (!who.length) { cancel(); return; }
     input.checked = true;   // until they say so
     const names = who.map(r => r.name).join(', ');
@@ -461,10 +510,12 @@ function _dnSheetDate(cell) {
 
 // Who a sheet entry means: initials of the roster name (first and last
 // word, or every word), or a last name. null unless exactly one matches.
+// "CDH", or CDH's pathologist's initials or last name, means CDH.
 function _dnWhoIs(text) {
     const t = _dnNorm(text).replace(/\s+/g, '');
     if (!t) return null;
-    const hits = delnorRosterList().filter(r => {
+    if (t === 'cdh') return DELNOR_CDH;
+    const hits = [...delnorRosterList(), { rid: DELNOR_CDH, name: delnorCdh().name }].filter(r => {
         const w = _dnNorm(r.name).split(' ').filter(Boolean);
         if (!w.length) return false;
         const fl = w[0][0] + (w.length > 1 ? w[w.length - 1][0] : '');
@@ -516,10 +567,10 @@ function _dnImportSheet(text) {
         return !!delnorRequested[dk] && [1, 2, 3].every(n => (now[n] || null) === (res.days[dk][n] || null));
     };
     const changes = dks.filter(dk => !sameAsNow(dk));
-    const replaced = changes.filter(dk => delnorOnDay(parseDate(dk)).length);
+    const replaced = changes.filter(dk => delnorSendoutDay(parseDate(dk)));
     const people = Object.entries(res.used).sort((a, b) => b[1].count - a[1].count)
-        .map(([k, u]) => `<li><b>${escapeHtml(k)}</b> → ${escapeHtml(delnorRoster[u.rid].name)} <span class="dn-import-n">${u.count} day${u.count === 1 ? '' : 's'}</span></li>`).join('');
-    const unknown = Object.entries(res.unknown).map(([k, c]) => `<li><b>${escapeHtml(k)}</b> <span class="dn-import-n">${c} day${c === 1 ? '' : 's'}, not imported: no Delnor pathologist matches</span></li>`).join('');
+        .map(([k, u]) => `<li><b>${escapeHtml(k)}</b> → ${escapeHtml(_dnSlotName(u.rid))} <span class="dn-import-n">${u.count} day${u.count === 1 ? '' : 's'}</span></li>`).join('');
+    const unknown = Object.entries(res.unknown).map(([k, c]) => `<li><b>${escapeHtml(k)}</b> <span class="dn-import-n">${c} day${c === 1 ? '' : 's'}, not imported: no Delnor pathologist or CDH matches</span></li>`).join('');
     const body = `<div class="dn-import">
         <p class="dn-panel-text">${dks.length ? `${dks.length} day${dks.length === 1 ? '' : 's'}, ${escapeHtml(day(dks[0]))} – ${escapeHtml(day(dks[dks.length - 1]))}.` : 'No sign-ups found.'}
           ${changes.length < dks.length ? ` ${dks.length - changes.length} already match.` : ''}
@@ -597,11 +648,20 @@ function _dnOpenRoster() {
           ${admin ? `<input type="text" class="cd-input" data-dn-field="login" value="${escapeHtml(r.login)}" aria-label="Sign-in name" spellcheck="false" autocapitalize="none">` : ''}
           <button type="button" class="cd-btn cd-btn-sm cd-del" data-dn-remove="${escapeHtml(r.rid)}">Remove</button>
         </div>`).join('') : '<p class="cd-muted">No one yet.</p>';
+    // CDH's one pathologist (the director's to change): no sign-in, never removed.
+    const cdh = delnorCdh();
+    const cdhRow = admin ? `
+        <div class="dn-roster-row has-login dn-roster-cdh">
+          <input type="text" class="cd-input" data-dn-cdh="name" value="${escapeHtml(cdh.name)}" aria-label="CDH's pathologist">
+          <input type="text" class="cd-input" data-dn-cdh="epic" value="${escapeHtml(cdh.epic)}" placeholder="${escapeHtml(delnorLastName(cdh.name))}" aria-label="Typed in Epic for CDH" spellcheck="false">
+          <span class="cd-muted dn-roster-note">CDH · no sign-in</span>
+          <span></span>
+        </div>` : '';
     const back = _dnPanel('dnRosterBack', 'Delnor pathologists',
         admin
-            ? 'Names, what the AutoHotkey script types for them in Epic (blank: last name), and their sign-in name. Each signs in as “Delnor pathologist” with that name; create their account in the Firebase console as delnor-<sign-in name>@scheduler.local with a password you give them. Removing someone takes them out of upcoming days.'
+            ? 'Names, what the AutoHotkey script types for them in Epic (blank: last name), and their sign-in name. Each signs in as “Delnor pathologist” with that name; create their account in the Firebase console as delnor-<sign-in name>@scheduler.local with a password you give them. Removing someone takes them out of upcoming days. The last row is CDH’s pathologist, who gets all of CDH’s cases.'
             : 'Names, and what the AutoHotkey script types for them in Epic (blank: last name). Removing someone takes them out of upcoming days.',
-        `<div class="dn-roster"><div class="dn-roster-row dn-roster-head${admin ? ' has-login' : ''}"><span>Name</span><span>Typed in Epic</span>${admin ? '<span>Sign-in name</span>' : ''}<span></span></div>${rows}</div>`,
+        `<div class="dn-roster"><div class="dn-roster-row dn-roster-head${admin ? ' has-login' : ''}"><span>Name</span><span>Typed in Epic</span>${admin ? '<span>Sign-in name</span>' : ''}<span></span></div>${rows}${cdhRow}</div>`,
         '<button type="button" id="dnRosterAdd">Add a pathologist</button><button type="button" class="primary" data-dn-close>Done</button>');
     back.querySelector('.modal').classList.add('modal-stable');
     document.getElementById('dnRosterAdd').onclick = () => { back.classList.remove('open'); _dnOpenAdd(null); };
@@ -620,6 +680,13 @@ function _dnOpenRoster() {
             inp.value = v;
         }
         db.ref(`scheduler/delnor/roster/${rid}/${inp.dataset.dnField}`).set(v || null)
+            .catch(err => showToast('Could not save: ' + err.message, { type: 'error' }));
+    }));
+    back.querySelectorAll('[data-dn-cdh]').forEach(inp => inp.addEventListener('change', () => {
+        const v = inp.value.replace(/\s+/g, ' ').trim();
+        // Blank name: back to the default.
+        if (inp.dataset.dnCdh === 'name' && !v) inp.value = DELNOR_CDH_DEFAULT;
+        db.ref('scheduler/delnor/cdh/' + inp.dataset.dnCdh).set(v || null)
             .catch(err => showToast('Could not save: ' + err.message, { type: 'error' }));
     }));
     back.querySelectorAll('[data-dn-remove]').forEach(btn => btn.addEventListener('click', () => {
@@ -674,7 +741,7 @@ function _dnOpenRoster() {
         } else if (e.key === 'Escape') {
             // Back to what the slot holds.
             e.preventDefault();
-            input.value = input.dataset.rid && delnorRoster[input.dataset.rid] ? delnorRoster[input.dataset.rid].name : '';
+            input.value = _dnSlotName(input.dataset.rid);
             input.dataset.typed = '';
             _dnCloseSuggest();
             input.select();
@@ -691,7 +758,7 @@ function _dnOpenRoster() {
                 // Several names fit (or none): stay, and say how to pick.
                 const many = _dnMatches(input.value, _dnTakenFor(input)).length > 1;
                 if (_dnSug.input !== input) _dnShowSuggest(input);
-                _dnSug.note = many ? 'Several match — keep typing, or pick one with ↓' : 'No Delnor pathologist matches';
+                _dnSug.note = many ? 'Several match — keep typing, or pick one with ↓' : 'No Delnor pathologist or CDH matches';
                 _dnDrawSuggest();
                 return;
             }
@@ -710,7 +777,7 @@ function _dnOpenRoster() {
             const r = _dnResolve(input);
             if (r) _dnAccept(input, r.rid);
             else {
-                input.value = input.dataset.rid && delnorRoster[input.dataset.rid] ? delnorRoster[input.dataset.rid].name : '';
+                input.value = _dnSlotName(input.dataset.rid);
                 input.dataset.typed = '';
             }
             if (_dnSug.input === input) _dnCloseSuggest();

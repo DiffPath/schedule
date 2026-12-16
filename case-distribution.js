@@ -24,11 +24,13 @@
 // cases go to whoever is on the service, up to an even day's work; the rest
 // is shared so each pathologist's minutes come out equal for their daily
 // share (FTE, adjusted for PTO). Types can be limited to certain readers
-// (bone marrows); Delnor takes about a quarter on its sign-up days.
+// (bone marrows); Delnor takes about a quarter on its sign-up days, and on
+// CDH days Delnor and CDH share one pathologist's share.
 //
 // Firebase (no patient data):
 //   scheduler/caseDist/types/<id>     { name, match, group, minutes, addMinutes, slides, codes,
-//                                       basis, readers{pid:true}, services{sid:1|2}, delnor }
+//                                       basis, readers{pid:true}, services{sid:1|2}, delnor, cdh }
+//                                     cdh: may go to CDH (Delnor's types always may)
 //                                     services: 1 = first choice, 2 = backup
 //                                     slides: typical per unit; missing = not adjusted
 //   scheduler/caseDist/fte/<pathId>   0.1 – 1.0 (missing = 1.0)
@@ -587,9 +589,10 @@ const CD_SLIDE_RANGE = [0.75, 1.5];
 // at the midpoints. The FNA and cell block are whatever case types the
 // phrases "fna" and "cell block" match.
 const CD_FNA_CELL_BLOCK_MINUTES = 10;
-// Share of a pathologist's running surplus/deficit worked off per batch, so
-// a day the routing couldn't balance evens out over the next few.
-const CD_CARRY = 0.5;
+// Share of a pathologist's running surplus/deficit worked off per batch.
+// 0: each day is split on its own (the director, Dec 2026; it was 0.5).
+// Split cases no longer reads it; kept in the published constants.
+const CD_CARRY = 0;
 const CD_ACC_RE = /^[A-Z]{1,5}-?\d{2,4}-\d{1,8}$/i;   // e.g. XXS26-00000 (letters, year, number)
 // One Case Charges line: "Colon polyp, 88305G [AP SURGICAL PATH LEVEL IV] : 2",
 // also "CD20 QL, 88341G2 [...] : 1" and "Block, 88305 (CPT®) [...] : 1".
@@ -720,6 +723,7 @@ function cdSeedTypes(existing, fromVersion) {
                     if (t.services) row.services = t.services;
                     if (t.readers) row.readers = t.readers;
                     if (t.delnor) row.delnor = true;
+                    if (t.cdh) row.cdh = true;
                     updates['types/' + db.ref('scheduler/caseDist/types').push().key] = row;
                     have.add(cdNorm(add.name));
                 });
@@ -792,7 +796,7 @@ function cdShortName(p) {
 // window: their whole last name, unless set otherwise on the Pathologists tab.
 function cdEpicName(pid) {
     const dp = cdPath(pid);
-    if (dp && (dp.delnor || dp.locum)) return String(dp.epic || '').trim() || cdLastName(dp);
+    if (dp && (dp.delnor || dp.cdh || dp.locum)) return String(dp.epic || '').trim() || cdLastName(dp);
     const set = String(cdEpic[pid] || '').trim();
     if (set) return set;
     const p = cdPath(pid);
@@ -800,9 +804,15 @@ function cdEpicName(pid) {
 }
 
 // A pathologist — or one of Delnor's ("d:<rid>", from delnor.js's roster),
-// as a look-alike record { id, name, color, delnor, rid, epic }.
+// as a look-alike record { id, name, color, delnor, rid, epic }, or CDH's
+// ("cdh": { id, name, color, cdh, epic }).
 function cdPath(pid) {
     const s = String(pid);
+    if (s === CD_CDH_ID) {
+        if (typeof delnorCdh !== 'function') return null;
+        const c = delnorCdh();
+        return { id: s, name: c.name, color: 'var(--cdh)', cdh: true, epic: c.epic };
+    }
     if (s.startsWith('d:')) {
         const rid = s.slice(2);
         const r = typeof delnorRoster !== 'undefined' ? delnorRoster[rid] : null;
@@ -821,6 +831,7 @@ function cdPath(pid) {
 function cdTag(pid) {
     const p = cdPath(pid);
     if (p && p.delnor) return `<span class="ch-tag ch-tag-delnor" title="Delnor">${escapeHtml(cdShortName(p))}</span>`;
+    if (p && p.cdh) return `<span class="ch-tag ch-tag-cdh" title="CDH">${escapeHtml(cdShortName(p))}</span>`;
     if (p && p.locum) return `<span class="ch-tag ch-tag-locum" title="Locum">${escapeHtml(cdShortName(p))}</span>`;
     return _pathTagHtml(pid);
 }
@@ -828,7 +839,7 @@ function cdTag(pid) {
 // Ours by id, then locums, then Delnor's, by name.
 function cdPidOrder(a, b) {
     const pa = cdPath(a), pb = cdPath(b);
-    const rank = p => (p && p.delnor ? 2 : p && p.locum ? 1 : 0);
+    const rank = p => (p && p.cdh ? 3 : p && p.delnor ? 2 : p && p.locum ? 1 : 0);
     const da = rank(pa), dd = rank(pb);
     if (da !== dd) return da - dd;
     return da ? String(pa.name).localeCompare(String(pb.name)) : (pa ? pa.id : 0) - (pb ? pb.id : 0);
@@ -994,15 +1005,31 @@ function cdLocumWorkers(date) {
 // read about a quarter of the day's case minutes — their shares add up to a
 // third of ours — split evenly, and only from the case types allowed to go
 // to Delnor (the workbook's split: delnorOK). The director's rule, Nov 2026.
+//
+// CDH days (CDH in one of the day's slots; the director, Dec 2026): Delnor
+// and CDH together take one full-time pathologist's share (1 among ours,
+// e.g. a third of the day with two of ours), half each; CDH alone takes all
+// of it. CDH's one pathologist reads the types ticked for CDH or Delnor.
 const CD_DELNOR_FRACTION = 0.25;
 const CD_DELNOR_SVC = { id: 'delnor', short: 'Delnor', name: 'Delnor', cssVar: '--svc-delnor' };
+const CD_CDH_ID = 'cdh';
+const CD_CDH_SVC = { id: 'cdh', short: 'CDH', name: 'CDH', cssVar: '--svc-cdh' };
 function cdDelnorWorkers(date) {
     if (!date || typeof delnorOnDay !== 'function') return [];
     const people = delnorOnDay(date).map(r => cdPath('d:' + r.rid)).filter(Boolean);
-    if (!people.length) return [];
-    const ours = [...cdScheduled(date), ...cdLocumWorkers(date)].reduce((t, w) => t + w.share, 0);
-    const total = ours > 0 ? ours * CD_DELNOR_FRACTION / (1 - CD_DELNOR_FRACTION) : 1;
-    return people.map(p => ({ p, svc: CD_DELNOR_SVC, svcIds: ['delnor'], share: total / people.length, delnor: true }));
+    const cdh = typeof delnorCdhOnDay === 'function' && delnorCdhOnDay(date) ? cdPath(CD_CDH_ID) : null;
+    if (!people.length && !cdh) return [];
+    let total, cdhShare = 0;
+    if (cdh) {
+        cdhShare = people.length ? 0.5 : 1;
+        total = people.length ? 0.5 : 0;
+    } else {
+        const ours = [...cdScheduled(date), ...cdLocumWorkers(date)].reduce((t, w) => t + w.share, 0);
+        total = ours > 0 ? ours * CD_DELNOR_FRACTION / (1 - CD_DELNOR_FRACTION) : 1;
+    }
+    const out = people.map(p => ({ p, svc: CD_DELNOR_SVC, svcIds: ['delnor'], share: total / people.length, delnor: true }));
+    if (cdh) out.push({ p: cdh, svc: CD_CDH_SVC, svcIds: ['cdh'], share: cdhShare, cdh: true });
+    return out;
 }
 
 // Delnor's sign-ups or the locums changed (delnor.js, locums.js): the
@@ -1111,6 +1138,7 @@ const CD_TYPE_COLS = [
     { key: 'services', label: 'Goes to', w: '196px', tip: 'Sent to whoever is on these services. Click a service once for first choice, again for backup (2nd), again to clear' },
     { key: 'readers', label: 'Read by', w: 'calc(var(--cd-readers, 4) * 36px)', tip: 'Only these pathologists read it (bone marrows)' },
     { key: 'delnor', label: 'Delnor', w: '56px', tip: 'May go to Delnor’s pathologists when any are signed up — about a quarter of the day’s case minutes, from these types only' },
+    { key: 'cdh', label: 'CDH', w: '48px', tip: 'May go to CDH on the days CDH is in a Delnor slot. Every Delnor type may go to CDH too (ticked and greyed); tick the extra types CDH takes' },
 ];
 
 // A type's billing codes as a list: "88305, 85097" → ['88305', '85097'].
@@ -1168,6 +1196,9 @@ function cdTypeRow(t) {
         <span class="cd-t-chips cd-c-services">${cdChips('services', t.id, t.services)}</span>
         <span class="cd-t-chips cd-c-readers">${cdChips('readers', t.id, t.readers)}</span>
         <span class="cd-t-dn cd-c-delnor"><input type="checkbox" class="cd-t-check" data-cd-dn="${t.id}"${t.delnor ? ' checked' : ''} aria-label="May go to Delnor"></span>
+        <span class="cd-t-dn cd-c-cdh">${t.delnor
+            ? '<input type="checkbox" class="cd-t-check cd-t-check-cdh" checked disabled aria-label="May go to CDH (a Delnor type)" title="A Delnor type: may go to CDH too">'
+            : `<input type="checkbox" class="cd-t-check cd-t-check-cdh" data-cd-cdh="${t.id}"${t.cdh ? ' checked' : ''} aria-label="May go to CDH">`}</span>
       </div>`;
 }
 
@@ -1228,7 +1259,7 @@ function cdPublishData() {
         const team = [...cdScheduled(d), ...cdLocumWorkers(d), ...cdDelnorWorkers(d)].map(w => ({
             id: String(w.p.id), name: w.p.name || '', short: cdShortName(w.p), epic: cdEpicName(w.p.id),
             svcIds: w.svcIds.slice(), svc: w.svc ? (w.svc.short || w.svc.name || w.svc.id) : '',
-            share: r6(w.share), locum: !!w.locum, delnor: !!w.delnor,
+            share: r6(w.share), locum: !!w.locum, delnor: !!w.delnor, cdh: !!w.cdh,
         }));
         days[fmt(d)] = { team };
     }
@@ -1238,13 +1269,15 @@ function cdPublishData() {
         addMinutes: t.addMinutes === undefined || t.addMinutes === null || t.addMinutes === '' ? null : Number(t.addMinutes),
         slides: t.slides === undefined || t.slides === null || t.slides === '' ? null : Number(t.slides),
         codes: cdCodeList(t), services: t.services || null, readers: t.readers || null, delnor: !!t.delnor,
+        cdh: !!t.delnor || !!t.cdh,
     }));
     const people = [
         ...pathologists.filter(p => typeof p.id === 'number').map(p => ({ id: String(p.id), name: p.name, last: cdLastName(p) })),
         ...(typeof locumRosterList === 'function' ? locumRosterList() : []).map(r => ({ id: 'l:' + r.lid, name: r.name, last: cdLastName(r) })),
         ...(typeof delnorRosterList === 'function' ? delnorRosterList() : []).map(r => ({ id: 'd:' + r.rid, name: r.name, last: delnorLastName(r.name) })),
+        ...(typeof delnorCdh === 'function' ? [{ id: CD_CDH_ID, name: delnorCdh().name, last: delnorLastName(delnorCdh().name) }] : []),
     ];
-    const services = [...SERVICES, ...OFF_SERVICES, SERVICE_BY_ID.cytobigs, CD_LOCUM_SVC, CD_DELNOR_SVC].filter(Boolean)
+    const services = [...SERVICES, ...OFF_SERVICES, SERVICE_BY_ID.cytobigs, CD_LOCUM_SVC, CD_DELNOR_SVC, CD_CDH_SVC].filter(Boolean)
         .map(s => ({ id: s.id, short: s.short || s.name || s.id }));
     return {
         days, types, people, services,
@@ -1335,7 +1368,7 @@ function cdPeopleViewHtml() {
           </div>
         </section>
         ${cdWorkbookCard()}
-        <section class="cd-card"><p class="cd-help-text">A full-time pathologist has a daily share of 1. A part-timer’s share is their FTE, raised when they take more PTO than the full-timers so the year still comes to FTE × a full-timer’s work (never more than a full day). Half of anyone’s lead or lag is worked off with each new list. “Typed in Epic” is what the case assignment automation types in Epic’s case assignment window. Blank means the last name.</p></section>
+        <section class="cd-card"><p class="cd-help-text">A full-time pathologist has a daily share of 1. A part-timer’s share is their FTE, raised when they take more PTO than the full-timers so the year still comes to FTE × a full-timer’s work (never more than a full day). Each list is split on its own day: the lead or lag shown here is kept for the record but isn’t worked off. “Typed in Epic” is what the case assignment automation types in Epic’s case assignment window. Blank means the last name.</p></section>
       </div>`;
     const dnLines = (typeof delnorRosterList === 'function' ? delnorRosterList() : []).map(r => cdLineHtml('people', 'd:' + r.rid, cdTag('d:' + r.rid),
         `<b>Delnor</b><span class="ch-dates"> · types “${escapeHtml(cdEpicName('d:' + r.rid))}” in Epic</span>`, null,
@@ -1344,6 +1377,14 @@ function cdPeopleViewHtml() {
             <label for="cdde-${r.rid}">Typed in Epic</label>
             <input type="text" class="cd-input cd-input-epic" id="cdde-${r.rid}" data-dn-epic="${r.rid}" value="${escapeHtml(r.epic || '')}" placeholder="${escapeHtml(delnorLastName(r.name))}" spellcheck="false" autocomplete="off">
           </div>`, r.name));
+    const cdhP = cdPath(CD_CDH_ID);
+    if (cdhP) dnLines.push(cdLineHtml('people', CD_CDH_ID, cdTag(CD_CDH_ID),
+        `<b>CDH</b><span class="ch-dates"> · types “${escapeHtml(cdEpicName(CD_CDH_ID))}” in Epic</span>`, null,
+        () => `<div class="cd-form">
+            <label>Name</label><span>${escapeHtml(cdhP.name)} <span class="cd-muted">(kept on the Delnor sign-up page, Delnor pathologists)</span></span>
+            <label for="cdde-cdh">Typed in Epic</label>
+            <input type="text" class="cd-input cd-input-epic" id="cdde-cdh" data-cdh-epic="1" value="${escapeHtml(cdhP.epic || '')}" placeholder="${escapeHtml(cdLastName(cdhP))}" spellcheck="false" autocomplete="off">
+          </div>`, cdhP.name));
     const lcLines = (typeof locumRosterList === 'function' ? locumRosterList() : []).map(r => cdLineHtml('people', 'l:' + r.lid, cdTag('l:' + r.lid),
         `<b>Locum</b><span class="ch-dates"> · types “${escapeHtml(cdEpicName('l:' + r.lid))}” in Epic</span>`, null,
         () => `<div class="cd-form">
@@ -1352,7 +1393,7 @@ function cdPeopleViewHtml() {
             <label for="cdle-${r.lid}">Typed in Epic</label>
             <input type="text" class="cd-input cd-input-epic" id="cdle-${r.lid}" data-lc-epic="${r.lid}" value="${escapeHtml(r.epic || '')}" placeholder="${escapeHtml(cdLastName(r))}" spellcheck="false" autocomplete="off">
           </div>`, r.name));
-    return `<div class="cf-body"><div class="cf-side"><div class="cf-list" aria-label="Pathologists">${cdSecHtml('people', 'Pathologists', people.length, lines)}${lcLines.length ? cdSecHtml('people-locum', 'Locums', lcLines.length, lcLines) : ''}${dnLines.length ? cdSecHtml('people-delnor', 'Delnor pathologists', dnLines.length, dnLines) : ''}</div></div>
+    return `<div class="cf-body"><div class="cf-side"><div class="cf-list" aria-label="Pathologists">${cdSecHtml('people', 'Pathologists', people.length, lines)}${lcLines.length ? cdSecHtml('people-locum', 'Locums', lcLines.length, lcLines) : ''}${dnLines.length ? cdSecHtml('people-delnor', 'Delnor and CDH', dnLines.length, dnLines) : ''}</div></div>
         <section class="cf-cal" aria-label="Ahead or behind">${panel}</section></div>`;
 }
 
@@ -1487,6 +1528,14 @@ function cdAfterSettingsChange() {
         } else if (el.dataset.cdDn) {
             db.ref('scheduler/caseDist/types/' + el.dataset.cdDn + '/delnor').set(el.checked ? true : null)
                 .then(cdAfterSettingsChange)
+                .catch(err => showToast('Could not save: ' + err.message, { type: 'error' }));
+        } else if (el.dataset.cdCdh) {
+            db.ref('scheduler/caseDist/types/' + el.dataset.cdCdh + '/cdh').set(el.checked ? true : null)
+                .then(cdAfterSettingsChange)
+                .catch(err => showToast('Could not save: ' + err.message, { type: 'error' }));
+        } else if (el.dataset.cdhEpic) {
+            const v = el.value.replace(/[\t\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+            db.ref('scheduler/delnor/cdh/epic').set(v || null)
                 .catch(err => showToast('Could not save: ' + err.message, { type: 'error' }));
         } else if (el.dataset.lcName) {
             const v = el.value.replace(/[\t\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();

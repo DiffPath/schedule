@@ -26,12 +26,20 @@
 // working that day it stays theirs but is left out of the split and the
 // record. (The director, Dec 2026.)
 //
+// CDH (the director, Dec 2026): on days CDH is in one of the Delnor sheet's
+// slots, Delnor and CDH together take one full-time pathologist's share of
+// the day (the app sets the shares: a third with two of ours), half each,
+// or all of it to CDH when no one from Delnor signed up. CDH may take the
+// types ticked for CDH or for Delnor; Delnor's half is picked first, from
+// Delnor's types, then CDH's from what's left. All of CDH's cases go to
+// its one pathologist.
+//
 // The rules are the app's (case-distribution.js), ported line for line:
 // cdBuildCases, cdDistribute, cdDealDelnor, cdTotals. Change both together.
 
 interface TeamMember {
     id: string; name: string; short: string; epic: string;
-    svcIds: string[]; svc: string; share: number; locum: boolean; delnor: boolean;
+    svcIds: string[]; svc: string; share: number; locum: boolean; delnor: boolean; cdh: boolean;
 }
 interface CaseType {
     id: string; name: string; match: string;
@@ -39,6 +47,7 @@ interface CaseType {
     services: { [sid: string]: number | boolean } | null;
     readers: { [pid: string]: boolean } | null;
     delnor: boolean;
+    cdh: boolean;       // may go to CDH (the app also sets it for Delnor's types)
 }
 interface Constants {
     cptMinutes: { [code: string]: number[] }; cptFloor: { [code: string]: number };
@@ -61,7 +70,7 @@ interface Part { name: string; code: string | null; units: number; type: CaseTyp
 interface SplitCase {
     key: string; id: string; cat: string; parts: Part[]; slides: number | null; seq: number;
     minutes: number; label: string; detail: string;
-    readers: Set<string> | null; services: Set<string>[] | null; delnorOK: boolean;
+    readers: Set<string> | null; services: Set<string>[] | null; delnorOK: boolean; cdhOK: boolean;
     assigned: string | null; note: string; shared: string;
     preset: Preset | null;
 }
@@ -413,6 +422,7 @@ class Splitter {
                 detail: g.parts.map(pt => pt.name + (pt.units > 1 ? ' x' + pt.units : '')).join('; '),
                 readers, services,
                 delnorOK: timed.length > 0 && timed.every(pt => !!pt.type && pt.type.delnor),
+                cdhOK: timed.length > 0 && timed.every(pt => !!pt.type && (pt.type.cdh || pt.type.delnor)),
                 assigned: null, note: '', shared: '',
                 preset: this.presetOf(g.users),
             });
@@ -441,26 +451,30 @@ class Splitter {
 
     // -- The distribution (cdDistribute) --
     distribute(): void {
-        const k = this.day.constants;
         const working = this.day.team;
-        const bal = this.day.balances || {};
+        // Each list is split on its own day: no one starts ahead or behind
+        // from earlier lists (the director, Dec 2026). The running balance
+        // is still recorded and shown in the app, just not worked off here.
         const load: { [id: string]: number } = {};
-        working.forEach(w => { load[w.id] = w.delnor || w.locum ? 0 : k.carry * (bal[w.id] || 0); });
+        working.forEach(w => { load[w.id] = 0; });
         const carry: { [id: string]: number } = {};
         working.forEach(w => { carry[w.id] = load[w.id]; });
-        const ours = working.filter(w => !w.delnor), delnor = working.filter(w => w.delnor);
+        const ours = working.filter(w => !w.delnor && !w.cdh), delnor = working.filter(w => w.delnor);
+        const cdh = working.filter(w => w.cdh);
+        const away = (w: TeamMember) => w.delnor || w.cdh;
         const picked: SplitCase[] = [];
 
         const readersOf = (c: SplitCase): TeamMember[] => {
             const el = ours.filter(w => !c.readers || c.readers.has(w.id));
             if (el.length) return el;
             if (c.delnorOK && delnor.length) return delnor;
+            if (c.cdhOK && cdh.length) return cdh;
             c.note = c.readers ? 'No reader for this case type is working' : 'No one is working';
             return el;
         };
         interface OnSvc { el: TeamMember[]; svc: Set<string>; }
         const onService = (c: SplitCase, el: TeamMember[]): OnSvc | null => {
-            if (!c.services || !el.length || el[0].delnor) return null;
+            if (!c.services || !el.length || away(el[0])) return null;
             const first = c.services[0], backup = c.services[1];
             const on = (set: Set<string>) => el.filter(w => w.svcIds.some(id => set.has(id)));
             const firstEl = on(first);
@@ -486,12 +500,21 @@ class Splitter {
             else c.note = 'Already assigned in Epic to ' + p.short + ', not working today - left out of the split';
         });
 
+        // Delnor's and CDH's parts of the day, by their shares of the team
+        // (the app sets them: Delnor about a quarter; on CDH days the two
+        // share one full-time pathologist's share).
+        const dayMinutes = this.cases.filter(c => !this.outside(c)).reduce((t, c) => t + c.minutes, 0);
+        const allShares = working.reduce((s, w) => s + w.share, 0) || 1;
+        const partOf = (team: TeamMember[]) => dayMinutes * team.reduce((s, w) => s + w.share, 0) / allShares;
+        const loadOf = (team: TeamMember[]) => team.reduce((t, w) => t + load[w.id], 0);
         if (delnor.length) {
-            const target = this.cases.filter(c => !this.outside(c)).reduce((t, c) => t + c.minutes, 0) * k.delnorFraction;
-            const have = delnor.reduce((t, w) => t + load[w.id], 0);
-            this.pickDelnor(target, have).forEach(c => picked.push(c));
+            this.pickSendout(c => c.delnorOK, partOf(delnor), loadOf(delnor)).forEach(c => picked.push(c));
             const base = delnor.map(w => this.cases.filter(c => c.assigned === w.id).reduce((s, c) => s + this.caseRvu(c), 0));
             this.dealDelnor(picked, delnor, base).forEach(pair => give(pair.c, pair.w));
+        }
+        // CDH's, from what Delnor left: all to its one pathologist.
+        if (cdh.length) {
+            this.pickSendout(c => c.cdhOK && c.assigned === null, partOf(cdh), loadOf(cdh)).forEach(c => give(c, cdh[0]));
         }
 
         interface Todo { c: SplitCase; el: TeamMember[]; svc: OnSvc | null; }
@@ -499,7 +522,7 @@ class Splitter {
             .map(c => { const el = readersOf(c); return { c, el, svc: onService(c, el) }; });
 
         const shareSum = ours.reduce((s, w) => s + w.share, 0);
-        const ourMinutes = todo.filter(t => t.el.length > 0 && !t.el[0].delnor).reduce((s, t) => s + t.c.minutes, 0);
+        const ourMinutes = todo.filter(t => t.el.length > 0 && !away(t.el[0])).reduce((s, t) => s + t.c.minutes, 0);
         const evenDay = shareSum ? (ours.reduce((s, w) => s + load[w.id], 0) + ourMinutes) / shareSum : 0;
 
         todo.filter(t => !!t.svc).sort((a, b) => b.c.minutes - a.c.minutes || a.c.seq - b.c.seq).forEach(t => {
@@ -515,7 +538,7 @@ class Splitter {
             .forEach(t => give(t.c, lowest(t.el, t.c)));
 
         // Neighbours together: ours by minutes, around an even day...
-        const oursOpen = open.filter(t => !t.el[0].delnor);
+        const oursOpen = open.filter(t => !away(t.el[0]));
         if (oursOpen.length && ours.length > 1) {
             const target: { [id: string]: number } = {}, tol: { [id: string]: number } = {};
             ours.forEach(w => {
@@ -550,17 +573,17 @@ class Splitter {
         }
     }
 
-    // -- Which cases make Delnor's quarter: neighbours first (the director,
-    // Dec 2026; it was largest first) --
-    // Delnor may take a case only if all its timed specimens are ticked
-    // types, so the list holds stretches of such cases side by side. Whole
-    // stretches go first, the biggest first, while they fit (target + tol);
-    // then, while Delnor is short by more than tol, the run of neighbours
+    // -- Which cases make Delnor's quarter (or CDH's part): neighbours
+    // first (the director, Dec 2026; it was largest first) --
+    // Delnor (CDH) may take a case only if all its timed specimens are
+    // ticked types, so the list holds stretches of such cases side by side.
+    // Whole stretches go first, the biggest first, while they fit (target +
+    // tol); then, while it is short by more than tol, the run of neighbours
     // in what's left that brings it closest. Fewest stretches, so ours keep
     // longer runs too.
-    pickDelnor(target: number, have: number): SplitCase[] {
+    pickSendout(may: (c: SplitCase) => boolean, target: number, have: number): SplitCase[] {
         const tol = Math.max(RUN_TOL_MIN, RUN_TOL * target);
-        const ok = this.cases.map(c => c.delnorOK && !c.preset);
+        const ok = this.cases.map(c => may(c) && !c.preset);
         const taken = this.cases.map(() => false);
         const stretches = (): number[][] => {
             const out: number[][] = [];

@@ -9511,7 +9511,7 @@ table.tracking-summary.cd-types td { vertical-align: middle; }
    arrow on the left. */
 .cd-thc { position: relative; display: flex; align-items: center; min-width: 0; height: 100%; box-sizing: border-box; }
 .cd-thc.pad { padding-left: 9px; padding-right: 9px; }
-.cd-thc.cd-c-delnor { justify-content: center; }
+.cd-thc.cd-c-delnor, .cd-thc.cd-c-cdh { justify-content: center; }
 .cd-thc > .cd-th { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* The resize handle: the gap to the right of each heading. */
 .cd-grip { position: absolute; top: -8px; bottom: -8px; right: -8px; width: 8px; cursor: col-resize; z-index: 3; touch-action: none; }
@@ -9564,6 +9564,8 @@ body.cd-resizing, body.cd-resizing * { cursor: col-resize !important; user-selec
 /* ════ DELNOR (delnor.js; Cases reads it) ════
    Delnor's own pathologists, in teal everywhere they appear. */
 :root { --delnor: #0f766e; --delnor-bg: #d5efe9; --svc-delnor: #0f766e; }
+/* CDH (a Delnor slot choice on some days): plum. */
+:root { --cdh: #86325f; --cdh-bg: #f4e1eb; --svc-cdh: #86325f; }
 /* Settings → Leaving the group */
 .last-day-list { display: flex; flex-direction: column; gap: 8px; }
 .last-day-row { display: grid; grid-template-columns: minmax(0, 1fr) 200px 200px; align-items: center; gap: 10px; }
@@ -9603,10 +9605,14 @@ body.cd-resizing, body.cd-resizing * { cursor: col-resize !important; user-selec
 .lc-dates label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: var(--ink-2); }
 .lc-hint { margin: 2px 0 0; font-size: 12px; color: var(--ink-3); }
 .ch-tag.ch-tag-delnor { background: var(--delnor-bg); color: var(--delnor); font-weight: 600; }
+.ch-tag.ch-tag-cdh { background: var(--cdh-bg); color: var(--cdh); font-weight: 600; }
 .cd-person-delnor { background: var(--delnor-bg); border-color: transparent; }
 /* Case types: the "Delnor" checkbox column. */
 .cd-t-dn { display: flex; justify-content: center; }
 .cd-t-check { width: 16px; height: 16px; margin: 0; accent-color: var(--delnor); cursor: pointer; }
+/* ...and "CDH": Delnor's types are always CDH's too (ticked, greyed). */
+.cd-t-check.cd-t-check-cdh { accent-color: var(--cdh); }
+.cd-t-check.cd-t-check-cdh:disabled { opacity: 0.45; cursor: default; }
 
 /* Delnor's pathologists see only the sign-up sheet (and Sign out). */
 .delnor-guest .nav-item:not([data-page="delnor"]):not(.nav-signout),
@@ -9651,6 +9657,7 @@ body.cd-resizing, body.cd-resizing * { cursor: col-resize !important; user-selec
 select.dn-slot { cursor: pointer; }
 .dn-slot:hover { border-color: var(--ink-3); }
 .dn-slot.is-filled { background-color: var(--delnor-bg); color: var(--delnor); font-weight: 600; border: 1px solid transparent; }
+.dn-slot.is-filled.is-cdh { background-color: var(--cdh-bg); color: var(--cdh); }
 .dn-slot:focus-visible { outline: 2px solid var(--delnor); outline-offset: 1px; }
 /* The roster panel */
 .dn-roster { display: flex; flex-direction: column; gap: 6px; }
@@ -9658,6 +9665,8 @@ select.dn-slot { cursor: pointer; }
 .dn-roster-row.has-login { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) 76px; }
 .dn-roster-head { font-size: 11px; font-weight: 600; color: var(--ink-2); padding: 0 9px; }
 .dn-roster-row .cd-input { width: 100%; }
+.dn-roster-cdh { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--rule-soft); }
+.dn-roster-note { font-size: 12px; padding-left: 9px; color: var(--cdh); }
 #dnRosterBack .modal-stable { height: min(560px, 88vh); }
 #dnRosterBack .dn-roster { overflow-y: auto; flex: 1 1 auto; min-height: 0; }
 @media (max-width: 800px) {
@@ -9742,6 +9751,9 @@ input.dn-slot:focus { outline: none; border: 1px solid var(--delnor); background
 .dn-opt { padding: 7px 10px; border-radius: 6px; cursor: pointer; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dn-opt:hover, .dn-opt.is-hi { background: var(--delnor-bg); color: var(--delnor); }
 .dn-opt-extra { color: var(--ink-2); }
+.dn-opt-cdh { color: var(--cdh); }
+.dn-opt-cdh:hover, .dn-opt-cdh.is-hi { background: var(--cdh-bg); color: var(--cdh); }
+.dn-opt-sub { font-weight: 400; color: var(--ink-2); }
 .dn-opt-first-extra { margin-top: 4px; position: relative; }
 .dn-opt-first-extra::before { content: ''; position: absolute; left: 6px; right: 6px; top: -3px; border-top: 1px solid var(--rule-soft-2); }
 .dn-opt-note { padding: 6px 10px 4px; font-size: 12px; color: #8a5a00; }

@@ -48,6 +48,11 @@
     #status.bad { border-color: #e6b4b4; background: #fbeeee; color: var(--bad); }
     #status.good { border-color: #b5dcc1; background: #eef8f1; color: #1d6b35; }
     .note { margin-top: 16px; color: var(--muted); font-size: 12px; }
+    body.browser { max-width: 760px; margin: 0 auto; padding: 28px 20px; }
+    #copy { display: none; margin-top: 10px; height: 34px; padding: 0 16px; border: 0; border-radius: 5px; background: var(--accent);
+        color: #fff; font: 600 13px var(--sans); cursor: pointer; }
+    #copy.show { display: inline-block; }
+    #copy:hover { background: #154463; }
     #preview { margin-top: 12px; overflow: auto; max-height: 50vh; display: none; }
     #preview table { border-collapse: collapse; font-size: 11.5px; }
     #preview td { border: 1px solid var(--rule-soft); padding: 3px 6px; vertical-align: top; white-space: pre-wrap; }
@@ -58,7 +63,7 @@
 <div class="sub">Opens Epic's exported log on this computer and puts it on the sheet. Nothing is uploaded.</div>
 
 <div class="field">
-    <span class="label">Put it on</span>
+    <span class="label" id="targetLabel">Put it on</span>
     <div class="toggle" id="target">
         <button type="button" data-target="cases" aria-pressed="true">Cases</button>
         <button type="button" data-target="delnor" aria-pressed="false">Delnor cases</button>
@@ -78,9 +83,10 @@
 </label>
 
 <div id="status" role="status"></div>
+<button type="button" id="copy">Copy again</button>
 <div id="preview"></div>
 
-<div class="note" id="note">Then click <b>Split cases</b> (or <b>Split Delnor</b>) on the sheet as usual.</div>
+<div class="note" id="note"></div>
 
 <script>
 (function () {
@@ -105,8 +111,20 @@
         s.className = 'show' + (kind ? ' ' + kind : '');
     }
     function showTarget() {
+        const t = TARGETS[target];
         document.querySelectorAll('#target button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.target === target)));
-        $('note').innerHTML = 'Then click <b>' + TARGETS[target].button + '</b> on the sheet as usual.';
+        $('targetLabel').textContent = inExcel ? 'Put it on' : 'For';
+        $('note').innerHTML = inExcel
+            ? 'Then click <b>' + t.button + '</b> on the sheet as usual.'
+            : 'The log is copied as soon as it\'s read. In the workbook, click <b>' + t.start + '</b> on <b>' + t.sheet
+              + '</b>, press <b>Ctrl+V</b>, then click <b>' + t.button + '</b>.';
+    }
+    function showMode() {
+        document.body.classList.toggle('browser', !inExcel);
+        document.querySelector('.sub').textContent = inExcel
+            ? 'Opens Epic\'s exported log on this computer and puts it on the sheet. Nothing is uploaded.'
+            : 'Opens Epic\'s exported log on this computer and copies it, ready to paste into the Case Assignment workbook. Nothing is uploaded.';
+        showTarget();
     }
 
     $('password').value = store.get(KEY_PW) || '';
@@ -142,6 +160,47 @@
         });
     }
 
+    // The clipboard in the form Excel itself copies: an HTML table where a
+    // <br> stays inside its cell (mso-data-placement) and every cell is text
+    // (mso-number-format "@"), plus tab-separated text with Excel's quoting.
+    // Pasted, each multi-line cell stays one cell and nothing becomes a date.
+    const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    function clipboardHtml(rows) {
+        const body = rows.map(r => '<tr>' + r.map(c => '<td class="x">' + esc(c).replace(/\n/g, '<br style="mso-data-placement:same-cell;">') + '</td>').join('') + '</tr>').join('');
+        return '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">'
+            + '<head><meta charset="utf-8"><style>br{mso-data-placement:same-cell;} td.x{mso-number-format:"\\@";white-space:normal;}</style></head>'
+            + '<body><table>' + body + '</table></body></html>';
+    }
+    function clipboardText(rows) {
+        return rows.map(r => r.map(c => /[\t\n"]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c).join('\t')).join('\r\n') + '\r\n';
+    }
+    let lastRows = null;
+    async function copyRows(rows) {
+        const html = clipboardHtml(rows), text = clipboardText(rows);
+        if (navigator.clipboard && window.ClipboardItem) {
+            await navigator.clipboard.write([new ClipboardItem({
+                'text/html': new Blob([html], { type: 'text/html' }),
+                'text/plain': new Blob([text], { type: 'text/plain' }),
+            })]);
+            return;
+        }
+        // Older browsers: copy a selected table the old way.
+        const holder = document.createElement('div');
+        holder.style.cssText = 'position:fixed;left:-9999px;top:0;';
+        holder.innerHTML = html.replace(/^[\s\S]*<body>|<\/body>[\s\S]*$/g, '');
+        document.body.appendChild(holder);
+        const sel = window.getSelection(), range = document.createRange();
+        range.selectNodeContents(holder); sel.removeAllRanges(); sel.addRange(range);
+        const ok = document.execCommand('copy');
+        sel.removeAllRanges(); holder.remove();
+        if (!ok) throw new Error('copy refused');
+    }
+    function copiedStatus(n, name) {
+        const t = TARGETS[target];
+        status(n + ' rows from ' + name + ' are copied. In the workbook, click ' + t.start + ' on ' + t.sheet
+            + ', press Ctrl+V, then click ' + t.button + '.', 'good');
+    }
+
     function preview(rows) {
         const p = $('preview');
         const table = document.createElement('table');
@@ -158,6 +217,9 @@
         const t = TARGETS[target], pw = $('password').value;
         document.body.classList.add('busy');
         $('preview').style.display = 'none';
+        $('copy').classList.remove('show');
+        $('copy').textContent = 'Copy again';
+        lastRows = null;
         try {
             if (!/\.xlsx$/i.test(file.name)) throw new CaseLog.LogError('That isn\'t an .xlsx file. Choose the log Epic exported.');
             status('Unlocking ' + file.name + '…');
@@ -165,8 +227,20 @@
             if ($('remember').checked && pw) store.set(KEY_PW, pw);
             const n = log.rows.length;
             if (!inExcel) {
-                status('Read ' + n + ' rows. Not running inside Excel, so nothing was put on a sheet; here is what would be.', 'good');
+                lastRows = { rows: log.rows, name: file.name };
                 preview(log.rows);
+                $('copy').classList.add('show');
+                try {
+                    // Without a fresh click the browser may hold the copy
+                    // until the page is clicked: give up after 2 seconds.
+                    await Promise.race([copyRows(log.rows),
+                        new Promise((_, no) => setTimeout(() => no(new Error('copy timed out')), 2000))]);
+                    copiedStatus(n, file.name);
+                } catch (e) {
+                    // The browser may refuse to copy without a fresh click.
+                    status('Read ' + n + ' rows from ' + file.name + '. Click Copy, then paste them in the workbook.', 'good');
+                    $('copy').textContent = 'Copy';
+                }
                 return;
             }
             status('Putting ' + n + ' rows on ' + t.sheet + '…');
@@ -190,7 +264,19 @@
     // Dropped anywhere else, the browser would open the file in the pane.
     ['dragover', 'drop'].forEach(ev => window.addEventListener(ev, e => e.preventDefault()));
 
-    if (window.Office) Office.onReady(info => { inExcel = !!(info && info.host === Office.HostType.Excel); });
+    $('copy').addEventListener('click', async () => {
+        if (!lastRows) return;
+        try {
+            await copyRows(lastRows.rows);
+            copiedStatus(lastRows.rows.length, lastRows.name);
+            $('copy').textContent = 'Copy again';
+        } catch (e) {
+            status('The browser wouldn\'t copy. Try the Copy button again.', 'bad');
+        }
+    });
+
+    showMode();
+    if (window.Office) Office.onReady(info => { inExcel = !!(info && info.host === Office.HostType.Excel); showMode(); });
 })();
 </script>
 </body>

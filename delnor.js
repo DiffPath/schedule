@@ -93,7 +93,15 @@ function delnorLastName(name) {
     return String(name || '').replace(/^Dr\.?\s*/i, '').trim().split(/\s+/).pop() || String(name || '');
 }
 
-// CDH's pathologist: { name, epic } (epic blank = last name).
+// "Ajay Patel" → "Patel, Ajay": what's typed in Epic for CDH when nothing is
+// set (the director, Dec 2026: Patel is a common last name in Epic).
+function delnorCdhEpicDefault(name) {
+    const words = String(name || '').replace(/^Dr\.?\s*/i, '').trim().split(/\s+/).filter(Boolean);
+    return words.length > 1 ? words[words.length - 1] + ', ' + words.slice(0, -1).join(' ') : words.join('');
+}
+
+// CDH's pathologist: { name, epic } (epic = what was set; blank = "Last,
+// First", delnorCdhEpicDefault).
 function delnorCdh() {
     return { name: String(delnorCdhInfo.name || '').trim() || DELNOR_CDH_DEFAULT, epic: String(delnorCdhInfo.epic || '').trim() };
 }
@@ -653,7 +661,7 @@ function _dnOpenRoster() {
     const cdhRow = admin ? `
         <div class="dn-roster-row has-login dn-roster-cdh">
           <input type="text" class="cd-input" data-dn-cdh="name" value="${escapeHtml(cdh.name)}" aria-label="CDH's pathologist">
-          <input type="text" class="cd-input" data-dn-cdh="epic" value="${escapeHtml(cdh.epic)}" placeholder="${escapeHtml(delnorLastName(cdh.name))}" aria-label="Typed in Epic for CDH" spellcheck="false">
+          <input type="text" class="cd-input" data-dn-cdh="epic" value="${escapeHtml(cdh.epic)}" placeholder="${escapeHtml(delnorCdhEpicDefault(cdh.name))}" aria-label="Typed in Epic for CDH" spellcheck="false">
           <span class="cd-muted dn-roster-note">CDH · no sign-in</span>
           <span></span>
         </div>` : '';

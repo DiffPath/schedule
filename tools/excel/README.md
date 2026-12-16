@@ -145,4 +145,6 @@ day (the same day Split cases uses: today before 3 pm, else the next working day
 Cases!A1 holds a label ("Paste the case log here, at A1."); paste over it. The local case assignment
 automation (assign-cases.ahk, Ctrl+Shift+1) works the same way as the Delnor one: it pastes below the
 label only when it finds it, as `#RUN <stamp>`, the list, then `#END`; the stamp comes back at
-Assignments!I1 (A2 before the Dec 2026 layout; the automation would need updating to read the new layout).
+Assignments!A2 (in the band, unseen) and it copies Assignments from there, taking the rows that start with a case number.
+Its Ctrl+Shift+5 (assign from the sheet as it stands) checks Assignments!A1 starts "N cases split for YYYY-MM-DD":
+Split cases writes that summary there last, also unseen in the band.

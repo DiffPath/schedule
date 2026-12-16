@@ -811,7 +811,7 @@ function cdPath(pid) {
     if (s === CD_CDH_ID) {
         if (typeof delnorCdh !== 'function') return null;
         const c = delnorCdh();
-        return { id: s, name: c.name, color: 'var(--cdh)', cdh: true, epic: c.epic };
+        return { id: s, name: c.name, color: 'var(--cdh)', cdh: true, epic: c.epic || delnorCdhEpicDefault(c.name) };
     }
     if (s.startsWith('d:')) {
         const rid = s.slice(2);
@@ -1383,7 +1383,7 @@ function cdPeopleViewHtml() {
         () => `<div class="cd-form">
             <label>Name</label><span>${escapeHtml(cdhP.name)} <span class="cd-muted">(kept on the Delnor sign-up page, Delnor pathologists)</span></span>
             <label for="cdde-cdh">Typed in Epic</label>
-            <input type="text" class="cd-input cd-input-epic" id="cdde-cdh" data-cdh-epic="1" value="${escapeHtml(cdhP.epic || '')}" placeholder="${escapeHtml(cdLastName(cdhP))}" spellcheck="false" autocomplete="off">
+            <input type="text" class="cd-input cd-input-epic" id="cdde-cdh" data-cdh-epic="1" value="${escapeHtml(delnorCdh().epic)}" placeholder="${escapeHtml(delnorCdhEpicDefault(cdhP.name))}" spellcheck="false" autocomplete="off">
           </div>`, cdhP.name));
     const lcLines = (typeof locumRosterList === 'function' ? locumRosterList() : []).map(r => cdLineHtml('people', 'l:' + r.lid, cdTag('l:' + r.lid),
         `<b>Locum</b><span class="ch-dates"> · types “${escapeHtml(cdEpicName('l:' + r.lid))}” in Epic</span>`, null,

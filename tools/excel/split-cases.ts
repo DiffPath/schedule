@@ -839,8 +839,12 @@ class Splitter {
 // (tools/autohotkey/assign-cases.ahk) copies A1 and pastes below it only when
 // it finds this label, so it can't paste onto the wrong sheet. Its paste is
 // "#RUN <stamp>", the list, then "#END": anything below #END (an earlier,
-// longer list) is ignored. The stamp comes back at Assignments!I1, so the
-// automation knows the result it copies is this run's (as Split Delnor).
+// longer list) is ignored. The stamp comes back at Assignments!A2, so the
+// automation knows the result it copies is this run's (as Split Delnor):
+// it copies A2 to the last cell and takes the rows that start with a case's
+// number (#, Case, Pathologist, Typed in Epic, ...). A2 is in the band, in
+// the band's colour, with the date beside it in B2. A1, also unseen, holds
+// the run's summary for its Ctrl+Shift+5 (see main).
 const PASTE_LABEL = 'Paste the case log here, at A1.';
 const RUN_MARK = '#RUN', END_MARK = '#END';
 const OUT_HEAD = ['#', 'Case', 'Pathologist', 'Typed in Epic', 'Min', 'Specimens', 'Note'];
@@ -975,12 +979,17 @@ function writeAssignments(out: ExcelScript.Worksheet, date: string, list: SheetC
     band.getFormat().getFill().setColor(INK);
     band.getFormat().getFont().setColor('#ffffff');
     band.getFormat().setVerticalAlignment(ExcelScript.VerticalAlignment.center);
-    out.getRange('A1').getFormat().getFont().setSize(9);
-    out.getRange('A1').setValue('CASE ASSIGNMENTS');
-    out.getRange('A2').setNumberFormats([['@']]);      // text, so Excel keeps the words
-    out.getRange('A2').setValue(longDate(date));
-    out.getRange('A2').getFormat().getFont().setSize(18);
-    out.getRange('A2').getFormat().getFont().setBold(true);
+    // B, not A: A2 holds the automation's stamp (see PASTE_LABEL), unseen.
+    out.getRange('B1').getFormat().getFont().setSize(9);
+    out.getRange('B1').setValue('CASE ASSIGNMENTS');
+    out.getRange('B2').setNumberFormats([['@']]);      // text, so Excel keeps the words
+    out.getRange('B2').setValue(longDate(date));
+    out.getRange('B2').getFormat().getFont().setSize(18);
+    out.getRange('B2').getFormat().getFont().setBold(true);
+    if (run) {
+        out.getRange('A2').setValue(run);
+        out.getRange('A2').getFormat().getFont().setColor(INK);
+    }
     const count = list.length + (list.length === 1 ? ' case' : ' cases');
     if (list.length) {
         const blanks = 'COUNTBLANK(' + whoCol + ')';
@@ -997,10 +1006,6 @@ function writeAssignments(out: ExcelScript.Worksheet, date: string, list: SheetC
     out.getRange('1:1').getFormat().setRowHeight(20);
     out.getRange('2:2').getFormat().setRowHeight(32);
     out.getRange('3:3').getFormat().setRowHeight(10);
-    if (run) {
-        out.getRange('I1').setValue(run);
-        out.getRange('I1').getFormat().getFont().setColor(OTHER_COLOR);
-    }
 
     // Who got what (B4 on), with a total. Cases and minutes count the list
     // as it stands, so they follow hand changes.
@@ -1271,6 +1276,12 @@ async function main(workbook: ExcelScript.Workbook) {
         + '; ' + new Date().toLocaleTimeString()
         + (corrected ? '; hand changes to ' + corrected + ' sent' : '');
     writeStatus(out, when, !unassigned);
+    // The summary at A1, unseen in the band (B1 has the band's label): the
+    // automation's "assign from the sheet" (Ctrl+Shift+5) checks it starts
+    // "<n> cases split for <date>" and shows it before typing in Epic.
+    // Written last, so a split that stopped part-way leaves A1 empty.
+    out.getRange('A1').setValue(status);
+    out.getRange('A1').getFormat().getFont().setColor(INK);
     out.activate();
     out.getRange('A1').select();
     // Settings holds the caseApi key: very hidden, so it isn't in the tabs or

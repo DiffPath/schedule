@@ -9,6 +9,7 @@ who's working, their services and the case types, and receives each pathologist'
 | `Case Assignment.xlsx` | The empty workbook: sheets Cases, Assignments, Settings. No data, no key. |
 | `split-cases.ts` | Office Script behind the **Split cases** button. Same rules as the app had (ported from `case-distribution.js`). |
 | `split-delnor.ts` | Office Script behind the **Split Delnor** button: a list cut into batches, in order, for the day's Delnor sign-ups, even by RVU. |
+| `show-settings.ts` | Office Script **Show settings**: brings back the Settings sheet, which Split cases keeps very hidden. |
 | `../../functions/case-api.js` | The `caseApi` Cloud Function the script calls. |
 | `../../addin/` | The **Load case log** Excel add-in: opens Epic's password-protected export in the browser and puts it on Cases (or Delnor cases). See below. |
 
@@ -23,10 +24,16 @@ who's working, their services and the case types, and receives each pathologist'
 2. **Upload** `Case Assignment.xlsx` to your OneDrive or a SharePoint folder and open it in the browser.
 3. **Scripts:** Automate → New Script → replace the code with `split-cases.ts` → rename it *Split cases* →
    Save → in the script's **…** menu choose *Add in workbook* (puts a button on the sheet). Do the same
-   with `split-delnor.ts` as *Split Delnor*. Copy the code
-   from a plain-text editor (Notepad, VS Code); the file is plain ASCII.
+   with `split-delnor.ts` as *Split Delnor*, and `show-settings.ts` as *Show settings* (no button needed).
+   Copy the code from a plain-text editor (Notepad, VS Code); the files are plain ASCII.
 4. **Settings sheet:** B1 is the endpoint address (check it matches the URL the deploy printed for
    `caseApi`); type the key into B2.
+5. **Read-only people** (pathologists who only look at Assignments): share the workbook with them as
+   *Can view*. Split cases makes Settings very hidden after every split, so it isn't in their tabs or in
+   Excel's Unhide list, and they can't run scripts to bring it back. Editors run **Show settings**
+   (Automate → All scripts) to see it; the next split hides it again. This isn't protection: a downloaded
+   copy still holds the sheet and its key. To stop that, have IT turn off downloads for view-only people
+   (SharePoint sharing settings), so they can only view it in the browser.
 
 ## Every day
 
@@ -34,6 +41,14 @@ who's working, their services and the case types, and receives each pathologist'
   where add-ins are blocked, the same page in a browser tab (below) copies it for you to paste; or open
   it and paste it by hand. Click **Split cases**, then assign in Epic from **Assignments** ("Typed in Epic" is
   the name to enter).
+- **Assignments** is laid out for the pathologists who read it: a dark band with the day, the number of
+  cases (in yellow, how many have no pathologist) and when the split was run and recorded; who got what,
+  with a bar for each person's minutes; then every case in Epic's order, each row tinted in its
+  pathologist's schedule colour, with filter buttons on the headings (a filter in view-only mode is just
+  for that person).
+  Ctrl+F finds a case. The colours are copied into the script (`PATH_COLORS`, by pathologist id, from
+  schedule.css `--p1`..`--p6`); a new pathologist gets grey until one is added there. Delnor (olive green)
+  and CDH (brown) differ from the app's colours so their rows don't look like Dr. Mujeeb's or Dr. Raouf's.
 - Cases Epic already shows assigned (the log's **Assigned Users** column, typically frozens and EBUS) keep
   that pathologist: the Staff Pathologist line if there is one, otherwise the pathologist on the case (the
   Intraoperative Consultant). Their minutes count toward that person's even day, so everyone else's share
@@ -60,8 +75,15 @@ who's working, their services and the case types, and receives each pathologist'
 - A plain "Lymph node" that is the only specimen on its case (an excision biopsy, usually worked up) is
   priced as the app's **Lymph node, on its own** case type, not **Lymph node, with other specimens** (nodes sent with a
   resection). Edit its minutes on Cases -> Case types in the app; without that type, lone nodes price as before.
-- Assignments can't be changed by hand: the split is final. Pasting the same list again gives the same
-  split and replaces its record rather than counting it twice.
+- **Changing who gets a case** (editors only): pick another name in the case's Pathologist cell (a
+  dropdown of the day's team). The row's colour, "Typed in Epic", and the summary's cases, minutes and bars
+  follow at once. The app's running totals are corrected by the next **Split cases** of a new list: before
+  splitting, it reads the last split as it was left and replaces that day's record with the corrected
+  totals (fair shares stay as split). A split that left cases unassigned is recorded then too, once
+  every case has a pathologist. The hidden columns J:N hold what this needs (record key, each case's
+  original pathologist and exact minutes): leave them be. The Note column keeps what the split wrote.
+- Pasting the same list again gives the same split (hand changes dropped) and replaces its record rather
+  than counting it twice.
 - If a script does nothing at all, connect to the hospital VPN and try again (the network can block Excel's script runner).
 - The app must have been opened by the director within the last ~10 working days (it publishes the team
   then); the script says so if not.
@@ -123,4 +145,4 @@ day (the same day Split cases uses: today before 3 pm, else the next working day
 Cases!A1 holds a label ("Paste the case log here, at A1."); paste over it. The local case assignment
 automation (assign-cases.ahk, Ctrl+Shift+1) works the same way as the Delnor one: it pastes below the
 label only when it finds it, as `#RUN <stamp>`, the list, then `#END`; the stamp comes back at
-Assignments!A2 and it copies Assignments from there.
+Assignments!I1 (A2 before the Dec 2026 layout; the automation would need updating to read the new layout).

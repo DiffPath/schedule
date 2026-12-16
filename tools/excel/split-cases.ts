@@ -11,14 +11,15 @@
 // behind totals). No case numbers leave the workbook.
 //
 // Sheets: Cases (paste Epic's case log at A1), Assignments (the result),
-// Settings (B1 = caseApi address, B2 = key).
+// Settings (B1 = caseApi address, B2 = key; kept very hidden, see show-settings.ts).
 //
 // Paste the case log at Cases!A1, over the label there (or the automation
 // pastes it below the label, at A2), and click "Split cases"; Cases is
-// cleared for the next list. Assignments can't be
-// changed by hand (the director, Nov 2026): the split is the split. The
-// same list pasted again gives the same split and replaces its record
-// instead of counting it twice.
+// cleared for the next list. A case can be given to someone else on
+// Assignments (the Pathologist dropdown; the director, Dec 2026): the sheet
+// updates itself, and the next split of a new list corrects the record
+// (readPrior). The same list pasted again gives the same split, without
+// the hand changes, and replaces its record instead of counting it twice.
 //
 // A case Epic already shows assigned (Assigned Users - frozens and EBUS,
 // read by whoever did them) keeps that pathologist. Its minutes count in
@@ -838,11 +839,12 @@ class Splitter {
 // (tools/autohotkey/assign-cases.ahk) copies A1 and pastes below it only when
 // it finds this label, so it can't paste onto the wrong sheet. Its paste is
 // "#RUN <stamp>", the list, then "#END": anything below #END (an earlier,
-// longer list) is ignored. The stamp comes back at Assignments!A2, so the
+// longer list) is ignored. The stamp comes back at Assignments!I1, so the
 // automation knows the result it copies is this run's (as Split Delnor).
 const PASTE_LABEL = 'Paste the case log here, at A1.';
 const RUN_MARK = '#RUN', END_MARK = '#END';
-const OUT_HEAD = ['Seq', 'Case', 'Pathologist', 'Typed in Epic', 'Minutes', 'Specimens', 'Note'];
+const OUT_HEAD = ['#', 'Case', 'Pathologist', 'Typed in Epic', 'Min', 'Specimens', 'Note'];
+const SUM_HEAD = ['Pathologist', 'Service', 'Cases', 'Min', 'Fair share', 'Load'];
 // Older versions kept a copy for the case assignment automation (tabled,
 // Nov 2026) on this sheet, under this name; removed when found.
 const OLD_SHEET = 'Hand-off', OLD_NAME = 'AhkOut';
@@ -861,6 +863,309 @@ function api(workbook: ExcelScript.Workbook): { url: string; key: string } {
     const url = String(v[0][0] || '').trim(), key = String(v[1][0] || '').trim();
     if (!url || !key) throw new Error('Settings!B1 (caseApi address) and B2 (key) must be filled in.');
     return { url, key };
+}
+
+// -- The Assignments sheet --------------------------------------------------
+// Laid out for the pathologists who read it (the director, Dec 2026): a dark
+// band with the day, the number of cases and when it was recorded; who got
+// what, with a bar for each person's minutes; then every case in Epic's
+// order, each row tinted in its pathologist's colour, with filter buttons.
+// Ctrl+F finds a case. Each person's colour is their colour on the schedule
+// (schedule.css --p1..--p6, by pathologist id), copied here once. Delnor
+// and CDH get colours of their own here, not the app's: the app's Delnor teal
+// looked the same as Dr. Mujeeb's in a row tint (the director, Dec 2026), so
+// both were picked to stay clear of all six (olive green, brown).
+const PATH_COLORS: { [id: string]: string } = {
+    '1': '#c0392b', '2': '#18897e', '3': '#2563b0', '4': '#8e3a96', '5': '#b7791f', '6': '#be3a6a',
+};
+const DELNOR_COLOR = '#4d7c0f', CDH_COLOR = '#8b5a2b', LOCUM_COLOR = '#4338ca', OTHER_COLOR = '#7b8794';
+const INK = '#24364b', HEAD_FILL = '#e9edf2', MUTED = '#52606d', RULE = '#e3e7ec', NOTE_INK = '#6b4a00', WARN = '#ffd166';
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+// A case's row. `pid` is who the split gave it to ('' if no one, or if it
+// was left out); `exact` its unrounded minutes. Both are kept in hidden
+// columns so the next split can send hand changes (readPrior).
+interface SheetCase { seq: number; id: string; color: string | null; who: string; epic: string; minutes: number; label: string; note: string; pid: string; exact: number; }
+// A summary row: `expected` (fair share, as recorded), `minutes` and
+// `cases` as the split gave them.
+interface SheetPerson { pid: string; color: string; who: string; epic: string; svc: string; cases: number; minutes: number; fair: number; expected: number; }
+
+// Hand changes (the director, Dec 2026): the Pathologist column is a
+// dropdown of the day's team; the summary, "Typed in Epic", the row colours
+// and the bars follow it (formulas and conditional formats, no script). The
+// record in the app is corrected by the next Split cases, before it splits
+// a new list (readPrior). The sheet keeps, in hidden columns J:N:
+//   J1 the day (YYYY-MM-DD), J2 its record key ('' = not recorded),
+//   J3 the list's heading row, J4 the number of cases;
+//   by each summary row, J id, K typed in Epic, L fair share as recorded,
+//   M minutes and N cases as the split gave them;
+//   by each case row, J who the split gave it to, K its exact minutes.
+const HIDDEN_COLS = 'J:N';
+const SUM_TOP = 4;      // the summary's heading row; the list's is SUM_TOP + people + 3
+
+function personColor(w: TeamMember): string {
+    if (w.cdh) return CDH_COLOR;
+    if (w.delnor) return DELNOR_COLOR;
+    if (w.locum) return LOCUM_COLOR;
+    return PATH_COLORS[w.id] || OTHER_COLOR;
+}
+// A #rrggbb colour moved toward another: t = 0 keeps it, 1 gives the other.
+function mixColor(a: string, b: string, t: number): string {
+    const ch = (h: string, i: number) => parseInt(h.slice(1 + 2 * i, 3 + 2 * i), 16);
+    let out = '#';
+    for (let i = 0; i < 3; i++) {
+        const v = Math.round(ch(a, i) + (ch(b, i) - ch(a, i)) * t);
+        out += (v < 16 ? '0' : '') + v.toString(16);
+    }
+    return out;
+}
+const tintOf = (c: string) => mixColor(c, '#ffffff', 0.82);     // a row's fill (18% colour: paler tints all look alike)
+const inkOf = (c: string) => mixColor(c, '#000000', 0.25);      // a name on that fill
+const barOf = (c: string) => mixColor(c, '#ffffff', 0.45);      // the summary's bar
+
+function longDate(iso: string): string {
+    const p = iso.split('-').map(x => Number(x));
+    const d = new Date(p[0], p[1] - 1, p[2]);
+    return DAY_NAMES[d.getDay()] + ', ' + MONTH_NAMES[d.getMonth()] + ' ' + d.getDate() + ', ' + d.getFullYear();
+}
+function shortStamp(d: Date): string {
+    const h = d.getHours(), m = d.getMinutes();
+    return MONTH_NAMES[d.getMonth()].slice(0, 3) + ' ' + d.getDate() + ', '
+        + ((h + 11) % 12 + 1) + ':' + (m < 10 ? '0' : '') + m + (h < 12 ? ' AM' : ' PM');
+}
+function headRow(r: ExcelScript.Range) {
+    const f = r.getFormat();
+    f.getFill().setColor(HEAD_FILL);
+    f.getFont().setBold(true);
+    f.getFont().setColor(INK);
+    const b = f.getRangeBorder(ExcelScript.BorderIndex.edgeBottom);
+    b.setStyle(ExcelScript.BorderLineStyle.continuous);
+    b.setWeight(ExcelScript.BorderWeight.medium);
+    b.setColor(INK);
+}
+function line(r: ExcelScript.Range, edge: ExcelScript.BorderIndex, color: string, weight: ExcelScript.BorderWeight) {
+    const b = r.getFormat().getRangeBorder(edge);
+    b.setStyle(ExcelScript.BorderLineStyle.continuous);
+    b.setWeight(weight);
+    b.setColor(color);
+}
+
+// Clears Assignments and writes the split. The band's right side says how
+// many cases (and, in yellow, how many have no pathologist, live) over when
+// the split was run; writeStatus finishes it once the record is in. `when`
+// is the run's date and time (shortStamp).
+function writeAssignments(out: ExcelScript.Worksheet, date: string, list: SheetCase[], people: SheetPerson[], run: string, when: string) {
+    try { out.getAutoFilter().remove(); } catch (e) { /* no filter yet */ }
+    out.getRange().clear(ExcelScript.ClearApplyTo.all);
+    out.getRange().clearAllConditionalFormats();
+    out.getRange('H:H').setColumnHidden(false);     // where older versions kept "Split as"
+    out.getRange('C:C').getDataValidation().clear();
+    out.setShowGridlines(false);
+
+    const top = SUM_TOP, n = people.length;
+    const p0 = top + 1, p1 = top + n;           // the summary's people rows
+    const head = top + n + 3;                   // the list's heading row
+    const c0 = head + 1, c1 = head + list.length;   // the list's case rows
+    const names = '$B$' + p0 + ':$B$' + p1;
+    const whoCol = '$C$' + c0 + ':$C$' + c1, minCol = '$E$' + c0 + ':$E$' + c1;
+
+    // The band (A1:G2).
+    const band = out.getRange('A1:G2');
+    band.getFormat().getFill().setColor(INK);
+    band.getFormat().getFont().setColor('#ffffff');
+    band.getFormat().setVerticalAlignment(ExcelScript.VerticalAlignment.center);
+    out.getRange('A1').getFormat().getFont().setSize(9);
+    out.getRange('A1').setValue('CASE ASSIGNMENTS');
+    out.getRange('A2').setNumberFormats([['@']]);      // text, so Excel keeps the words
+    out.getRange('A2').setValue(longDate(date));
+    out.getRange('A2').getFormat().getFont().setSize(18);
+    out.getRange('A2').getFormat().getFont().setBold(true);
+    const count = list.length + (list.length === 1 ? ' case' : ' cases');
+    if (list.length) {
+        const blanks = 'COUNTBLANK(' + whoCol + ')';
+        out.getRange('G1').setFormula('="' + count + '"&IF(' + blanks + '>0," - "&' + blanks + '&" not assigned (see Note)","")');
+        const warn = out.getRange('G1').addConditionalFormat(ExcelScript.ConditionalFormatType.custom).getCustom();
+        warn.getRule().setFormula('=' + blanks + '>0');
+        warn.getFormat().getFont().setColor(WARN);
+        warn.getFormat().getFont().setBold(true);
+    } else {
+        out.getRange('G1').setValue(count);
+    }
+    writeStatus(out, when, false);
+    out.getRange('G1:G2').getFormat().setHorizontalAlignment(ExcelScript.HorizontalAlignment.right);
+    out.getRange('1:1').getFormat().setRowHeight(20);
+    out.getRange('2:2').getFormat().setRowHeight(32);
+    out.getRange('3:3').getFormat().setRowHeight(10);
+    if (run) {
+        out.getRange('I1').setValue(run);
+        out.getRange('I1').getFormat().getFont().setColor(OTHER_COLOR);
+    }
+
+    // Who got what (B4 on), with a total. Cases and minutes count the list
+    // as it stands, so they follow hand changes.
+    const sumVals: (string | number)[][] = [SUM_HEAD.slice()];
+    people.forEach(p => sumVals.push([p.who, p.svc, p.cases, p.minutes, p.fair, p.minutes]));
+    sumVals.push(['Total', '', people.reduce((s, p) => s + p.cases, 0), people.reduce((s, p) => s + p.minutes, 0),
+        people.reduce((s, p) => s + p.fair, 0), '']);
+    out.getRange('B' + top).getResizedRange(sumVals.length - 1, SUM_HEAD.length - 1).setValues(sumVals);
+    if (list.length && n) {
+        out.getRange('D' + p0 + ':E' + p1).setFormulas(people.map((_p, i) => [
+            '=COUNTIF(' + whoCol + ',$B' + (p0 + i) + ')',
+            '=SUMIF(' + whoCol + ',$B' + (p0 + i) + ',' + minCol + ')',
+        ]));
+        out.getRange('G' + p0 + ':G' + p1).setFormulas(people.map((_p, i) => ['=E' + (p0 + i)]));
+        out.getRange('D' + (p1 + 1) + ':F' + (p1 + 1)).setFormulas([[
+            '=SUM(D' + p0 + ':D' + p1 + ')', '=SUM(E' + p0 + ':E' + p1 + ')', '=SUM(F' + p0 + ':F' + p1 + ')',
+        ]]);
+    }
+    headRow(out.getRange('B' + top + ':G' + top));
+    people.forEach((p, i) => {
+        const row = p0 + i;
+        const name = out.getRange('B' + row).getFormat().getFont();
+        name.setBold(true);
+        name.setColor(inkOf(p.color));
+        out.getRange('F' + row).getFormat().getFont().setColor(MUTED);
+        line(out.getRange('B' + row + ':G' + row), ExcelScript.BorderIndex.edgeBottom, RULE, ExcelScript.BorderWeight.thin);
+        const bar = out.getRange('G' + row).addConditionalFormat(ExcelScript.ConditionalFormatType.dataBar).getDataBar();
+        bar.setShowDataBarOnly(true);
+        bar.setLowerBoundRule({ type: ExcelScript.ConditionalFormatRuleType.number, formula: '0' });
+        bar.setUpperBoundRule({ type: ExcelScript.ConditionalFormatRuleType.formula, formula: '=MAX($E$' + p0 + ':$F$' + p1 + ')' });
+        const fill = bar.getPositiveFormat();
+        fill.setGradientFill(false);
+        fill.setFillColor(barOf(p.color));
+        fill.setBorderColor(barOf(p.color));
+    });
+    const total = out.getRange('B' + (p1 + 1) + ':G' + (p1 + 1));
+    total.getFormat().getFont().setBold(true);
+    line(total, ExcelScript.BorderIndex.edgeTop, INK, ExcelScript.BorderWeight.medium);
+    out.getRange('B' + p0 + ':G' + (p1 + 1)).getFormat().setRowHeight(18);
+
+    // Every case, in Epic's order, under a gap row.
+    out.getRange((head - 1) + ':' + (head - 1)).getFormat().setRowHeight(14);
+    const listVals: (string | number)[][] = [OUT_HEAD.slice()];
+    list.forEach(c => listVals.push([c.seq, c.id, c.who, c.epic, c.minutes, c.label, c.note]));
+    out.getRange('A' + head).getResizedRange(listVals.length - 1, OUT_HEAD.length - 1).setValues(listVals);
+    headRow(out.getRange('A' + head + ':G' + head));
+    list.forEach((c, i) => {
+        const row = c0 + i;
+        if (c.color && !c.pid) {        // left out (not working): grey, and no dropdown match
+            out.getRange('A' + row + ':G' + row).getFormat().getFill().setColor(tintOf(c.color));
+            out.getRange('C' + row).getFormat().getFont().setBold(true);
+        }
+        if (c.note) {
+            const note = out.getRange('G' + row).getFormat().getFont();
+            note.setItalic(true);
+            note.setColor(NOTE_INK);
+        }
+    });
+    if (list.length) {
+        const body = out.getRange('A' + c0 + ':G' + c1);
+        body.getFormat().setRowHeight(20);
+        body.getFormat().setVerticalAlignment(ExcelScript.VerticalAlignment.center);
+        line(body, ExcelScript.BorderIndex.insideHorizontal, '#ffffff', ExcelScript.BorderWeight.thin);
+        out.getRange('A' + c0 + ':A' + c1).getFormat().getFont().setColor(OTHER_COLOR);
+        out.getRange('B' + c0 + ':B' + c1).getFormat().getFont().setBold(true);
+        if (n) {
+            // Pick from the day's team; "Typed in Epic" follows the pick.
+            out.getRange('C' + c0 + ':C' + c1).getDataValidation().setRule({ list: { inCellDropDown: true, source: '=' + names } });
+            out.getRange('D' + c0 + ':D' + c1).setFormulas(list.map((c, i) => [c.color && !c.pid ? c.epic
+                : '=IFERROR(INDEX($K$' + p0 + ':$K$' + p1 + ',MATCH($C' + (c0 + i) + ',' + names + ',0)),"")']));
+            // Each person's colour on their rows, whoever picks them.
+            people.forEach((p, i) => {
+                const is = '=$C' + c0 + '=$B$' + (p0 + i);
+                const tint = out.getRange('A' + c0 + ':G' + c1).addConditionalFormat(ExcelScript.ConditionalFormatType.custom).getCustom();
+                tint.getRule().setFormula(is);
+                tint.getFormat().getFill().setColor(tintOf(p.color));
+                const name = out.getRange('C' + c0 + ':C' + c1).addConditionalFormat(ExcelScript.ConditionalFormatType.custom).getCustom();
+                name.getRule().setFormula(is);
+                name.getFormat().getFont().setColor(inkOf(p.color));
+                name.getFormat().getFont().setBold(true);
+            });
+        }
+        out.getAutoFilter().apply(out.getRange('A' + head + ':G' + c1));
+    }
+
+    // What the next split needs to send hand changes (see HIDDEN_COLS).
+    out.getRange('J1:J4').setNumberFormats([['@'], ['@'], ['General'], ['General']]);
+    out.getRange('J1:J4').setValues([[date], [''], [head], [list.length]]);
+    if (n) {
+        out.getRange('J' + p0 + ':J' + p1).setNumberFormats(people.map(() => ['@']));
+        out.getRange('J' + p0 + ':N' + p1).setValues(people.map(p => [p.pid, p.epic, p.expected, p.minutes, p.cases]));
+    }
+    if (list.length) {
+        out.getRange('J' + c0 + ':J' + c1).setNumberFormats(list.map(() => ['@']));
+        out.getRange('J' + c0 + ':K' + c1).setValues(list.map(c => [c.pid, c.exact]));
+    }
+
+    // Widths from the tables (the band's words run on into the empty cells
+    // beside them), with room for the bars and the band's status.
+    out.getRange('A' + top + ':G' + (head + list.length)).getFormat().autofitColumns();
+    const g = out.getRange('G:G').getFormat();
+    if (g.getColumnWidth() < 170) g.setColumnWidth(170);
+    out.getRange(HIDDEN_COLS).setColumnHidden(true);
+}
+// The band's second line: when the split was run, "Recorded" once its
+// record is in.
+function writeStatus(out: ExcelScript.Worksheet, when: string, recorded: boolean) {
+    const cell = out.getRange('G2');
+    cell.setValue((recorded ? 'Recorded ' : 'Split ') + when + (recorded ? '' : ' - not recorded yet'));
+    cell.getFormat().getFont().setColor('#ffffff');
+}
+
+// The split the sheet holds, with any hand changes, as the record it should
+// be: null if there's nothing to send. `key` is its record ('' = it wasn't
+// recorded, as when cases were left unassigned); `changed` if anyone picked
+// a different pathologist; `complete` if every case has one.
+interface Prior { date: string; key: string; totals: Totals; changed: boolean; complete: boolean; }
+function readPrior(out: ExcelScript.Worksheet): Prior | null {
+    // Values, not texts: a hidden column's texts can read as ####.
+    const meta = out.getRange('J1:J4').getValues();
+    const date = String(meta[0][0]).trim(), key = String(meta[1][0]).trim();
+    const head = Number(meta[2][0]) || 0, count = Number(meta[3][0]) || 0;
+    const n = head - SUM_TOP - 3;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || n < 1) return null;
+    const p0 = SUM_TOP + 1, p1 = SUM_TOP + n;
+    const totals: Totals = { minutes: {}, expected: {}, cases: {} };
+    const byName: { [name: string]: string } = {};
+    const names = out.getRange('B' + p0 + ':B' + p1).getTexts();
+    out.getRange('J' + p0 + ':N' + p1).getValues().forEach((r, i) => {
+        const id = String(r[0]).trim();
+        if (!id) return;
+        byName[names[i][0].trim()] = id;
+        totals.expected[id] = Number(r[2]) || 0;
+        totals.minutes[id] = Number(r[3]) || 0;
+        totals.cases[id] = Number(r[4]) || 0;
+    });
+    let changed = false, complete = true;
+    if (count) {
+        const c0 = head + 1, c1 = head + count;
+        const picked = out.getRange('C' + c0 + ':C' + c1).getTexts();
+        const kept = out.getRange('J' + c0 + ':K' + c1).getValues();
+        picked.forEach((r, i) => {
+            const name = r[0].trim();
+            if (!name) { complete = false; return; }
+            const now = byName[name] || '';     // '' = someone not working that day: left out, as before
+            const was = String(kept[i][0]).trim(), m = Number(kept[i][1]) || 0;
+            if (now === was) return;
+            changed = true;
+            if (was && totals.minutes[was] !== undefined) { totals.minutes[was] -= m; totals.cases[was]--; }
+            if (now) { totals.minutes[now] += m; totals.cases[now]++; }
+        });
+    }
+    Object.keys(totals.minutes).forEach(id => { totals.minutes[id] = Math.round(totals.minutes[id]); });
+    return { date, key, totals, changed, complete };
+}
+
+// Sends one list's totals; `recKey` replaces that record ('' = a new one).
+async function sendRecord(url: string, apiKey: string, date: string, recKey: string, t: Totals): Promise<string> {
+    const rec = await fetch(url + '?op=record', {
+        method: 'POST', headers: { 'X-Key': apiKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ date, key: recKey, minutes: t.minutes, expected: t.expected, cases: t.cases }),
+    });
+    if (!rec.ok) throw new Error('caseApi record: ' + rec.status + ' ' + (await rec.text()));
+    const got: { key: string } = await rec.json();
+    return got.key;
 }
 
 async function main(workbook: ExcelScript.Workbook) {
@@ -883,6 +1188,9 @@ async function main(workbook: ExcelScript.Workbook) {
         throw new Error('Paste the case log at Cases!A1 first.');
     }
     const lastSig = settings.getRange('B5').getText(), lastKey = settings.getRange('B6').getText();
+    // The last split as it stands now, hand changes included (before this
+    // run clears the sheet).
+    const prior = readPrior(out);
 
     // What the split needs, from the app (no PHI goes there). The last
     // record is left out of the balances; it's added back below unless this
@@ -896,26 +1204,47 @@ async function main(workbook: ExcelScript.Workbook) {
     sp.build(raw);
     const sig = sp.listSig();
     const sameList = sig === lastSig && !!lastKey;
-    const back = day.skipped;
-    if (!sameList && back) Object.keys(back).forEach(id => { day.balances[id] = (day.balances[id] || 0) + back[id]; });
+    let back = day.skipped;
+    // Hand changes to the last split go into its record now, before a new
+    // list is split (the same list again is split afresh, so its changes
+    // are dropped). A split left unrecorded (cases unassigned) is recorded
+    // once every case has a pathologist. Its balance then counts as
+    // corrected: the fetched balances leave the last record out.
+    let corrected = '';
+    if (prior && sig !== lastSig && prior.key === lastKey && prior.complete && (prior.changed || !prior.key)) {
+        await sendRecord(url, key, prior.date, prior.key, prior.totals);
+        const fixed: { [id: string]: number } = {};
+        Object.keys(prior.totals.minutes).forEach(id => { fixed[id] = prior.totals.minutes[id] - (prior.totals.expected[id] || 0); });
+        back = fixed;
+        corrected = prior.date;
+    }
+    const add = back;
+    if (!sameList && add) Object.keys(add).forEach(id => { day.balances[id] = (day.balances[id] || 0) + add[id]; });
     sp.distribute();
 
-    // The result: one row per case, in Epic's order.
+    // The result: one row per case, in Epic's order, and who got what.
     const team: { [id: string]: TeamMember } = {};
     day.team.forEach(w => { team[w.id] = w; });
-    const rows: (string | number)[][] = [OUT_HEAD.slice()];
-    sp.cases.forEach(c => {
+    const list: SheetCase[] = sp.cases.map(c => {
         const w = c.assigned !== null ? team[c.assigned] : null;
         const away = sp.outside(c) ? c.preset : null;
-        rows.push([c.seq, c.id, w ? w.short : away ? away.short : '', w ? w.epic : away ? away.epic : '', Math.round(c.minutes), c.label,
-            [c.note, c.shared].filter(x => x.length > 0).join('; ')]);
+        return {
+            seq: c.seq, id: c.id, color: w ? personColor(w) : away ? OTHER_COLOR : null,
+            who: w ? w.short : away ? away.short : '', epic: w ? w.epic : away ? away.epic : '',
+            minutes: Math.round(c.minutes), label: c.label, note: [c.note, c.shared].filter(x => x.length > 0).join('; '),
+            pid: w ? w.id : '', exact: Math.round(c.minutes * 10) / 10,
+        };
     });
-    out.getRange().clear(ExcelScript.ClearApplyTo.all);
-    out.getRange('H:H').setColumnHidden(false);     // where older versions kept "Split as"
-    out.getRange('A3').getResizedRange(rows.length - 1, OUT_HEAD.length - 1).setValues(rows);
-    out.getRange('C:C').getDataValidation().clear();    // older versions had a pathologist dropdown here
-    out.getRange('A3:G3').getFormat().getFont().setBold(true);
-    out.getRange('A2').setValue(run);
+    const t = sp.totals();
+    const people: SheetPerson[] = Object.keys(t.minutes).map(id => {
+        const w = team[id];
+        return {
+            pid: id, color: w ? personColor(w) : OTHER_COLOR, who: w ? w.short : id, epic: w ? w.epic : '', svc: w ? w.svc : '',
+            cases: t.cases[id], minutes: t.minutes[id], fair: Math.round(t.expected[id]), expected: t.expected[id],
+        };
+    });
+    const when = shortStamp(new Date());
+    writeAssignments(out, day.date, list, people, run, when);
 
     const unassigned = sp.cases.filter(c => c.assigned === null && !sp.outside(c)).length;
     const preset = sp.cases.filter(c => !!c.preset).length;
@@ -924,39 +1253,28 @@ async function main(workbook: ExcelScript.Workbook) {
     const oldSheet = workbook.getWorksheet(OLD_SHEET);
     if (oldSheet) oldSheet.delete();
 
-    // Who got what.
-    const t = sp.totals();
-    const sum: (string | number)[][] = [['Pathologist', 'Service', 'Cases', 'Minutes', 'Fair share']];
-    Object.keys(t.minutes).forEach(id => {
-        const w = team[id];
-        sum.push([w ? w.short : id, w ? w.svc : '', t.cases[id], t.minutes[id], Math.round(t.expected[id])]);
-    });
-    out.getRange('I3').getResizedRange(sum.length - 1, 4).setValues(sum);
-    out.getRange('I3:M3').getFormat().getFont().setBold(true);
-
     // The record (totals only). The same list again replaces its record.
     let recordKey = '';
-    if (!unassigned) {
-        const rec = await fetch(url + '?op=record', {
-            method: 'POST', headers: { 'X-Key': key, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ date: day.date, key: sameList ? lastKey : '', minutes: t.minutes, expected: t.expected, cases: t.cases }),
-        });
-        if (!rec.ok) throw new Error('caseApi record: ' + rec.status + ' ' + (await rec.text()));
-        const got: { key: string } = await rec.json();
-        recordKey = got.key;
-    }
-    settings.getRange('B5:B6').setValues([[sig], [recordKey || (sameList ? lastKey : '')]]);
+    if (!unassigned) recordKey = await sendRecord(url, key, day.date, sameList ? lastKey : '', t);
+    const keep = recordKey || (sameList ? lastKey : '');
+    // As text: record keys start with "-", which Excel otherwise reads as a
+    // formula (#NAME?), so the same list again made a new record each time.
+    settings.getRange('B5:B6').setNumberFormats([['@'], ['@']]);
+    settings.getRange('B5:B6').setValues([[sig], [keep]]);
+    out.getRange('J2').setValue(recordKey);     // the record this sheet's split is in ('' = none yet)
     cases.getRange().clear(ExcelScript.ClearApplyTo.contents);
     cases.getRange('A1').setValue(PASTE_LABEL);
 
     const status = sp.cases.length + ' cases split for ' + day.date
         + (preset ? ' (' + preset + ' already assigned in Epic, kept)' : '')
         + (unassigned ? ' - ' + unassigned + ' not assigned (see Note); nothing recorded' : '; recorded')
-        + '; ' + new Date().toLocaleTimeString();
-    out.getRange('A1').setValue(status);
-    out.getRange('A1').getFormat().getFont().setBold(true);
-    out.getRange('A:M').getFormat().autofitColumns();
+        + '; ' + new Date().toLocaleTimeString()
+        + (corrected ? '; hand changes to ' + corrected + ' sent' : '');
+    writeStatus(out, when, !unassigned);
     out.activate();
-    out.getRange('A2').select();    // the automation copies from here
+    out.getRange('A1').select();
+    // Settings holds the caseApi key: very hidden, so it isn't in the tabs or
+    // Excel's Unhide list. The "Show settings" script brings it back.
+    settings.setVisibility(ExcelScript.SheetVisibility.veryHidden);
     console.log(status);
 }

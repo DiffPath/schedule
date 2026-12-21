@@ -61,6 +61,7 @@ interface Settings { defaultMinutes: number; slideEffect: number; fnaCellBlockMi
 interface DayData {
     date: string; publishedAt: number;
     team: TeamMember[]; types: CaseType[]; services: { id: string; short: string }[];
+    people: { id: string; name: string; last: string }[];   // everyone who may appear under "Read by"
     settings: Settings; constants: Constants;
     balances: { [id: string]: number };
     // The record named by ?skip=, left out of balances: each person's
@@ -1118,6 +1119,145 @@ function writeStatus(out: ExcelScript.Worksheet, when: string, recorded: boolean
     cell.getFormat().getFont().setColor('#ffffff');
 }
 
+// -- The Case types sheet ---------------------------------------------------
+// What the split weighs and routes each case by, as the app published it:
+// the case types and their minutes, codes, services and readers, and the
+// settings (the director, Dec 2026: a read-only copy, so the pathologists
+// can see it; still edited in the app, Assign -> Case types). Every Split
+// cases rewrites it, so edits here aren't used and don't last.
+const TYPES_SHEET = 'Case types';
+const TYPES_HEAD = ['How it is split', 'Case type', 'Recognized by', 'Billing codes', 'Work RVU',
+    'First (min)', 'Additional (min)', 'Usual slides', 'Goes to', 'Read by', 'Delnor', 'CDH'];
+const TYPE_GROUPS = ['Sent to a service', 'Only some pathologists read', 'Shared to even out the day'];
+const TYPES_TOP = 6;    // the table's heading row
+// The app's "Lymph node, on its own" type is found by this phrase; the app
+// shows it as a rule, not as words to recognize (CD_LONE_NODE_KEY).
+const LONE_NODE_KEY = 'lymph node on its own';
+
+function writeCaseTypes(workbook: ExcelScript.Workbook, day: DayData, sp: Splitter, when: string) {
+    let ws = workbook.getWorksheet(TYPES_SHEET);
+    if (!ws) {
+        ws = workbook.addWorksheet(TYPES_SHEET);
+        const after = workbook.getWorksheet('Assignments');
+        if (after) ws.setPosition(after.getPosition() + 1);
+    }
+    try { ws.getAutoFilter().remove(); } catch (e) { /* no filter yet */ }
+    ws.getFreezePanes().unfreeze();
+    ws.getRange().clear(ExcelScript.ClearApplyTo.all);
+    ws.setShowGridlines(false);
+
+    const k = day.constants, s = day.settings;
+    const names: { [id: string]: string } = {};
+    (day.people || []).forEach(p => { names[String(p.id)] = p.last || p.name || String(p.id); });
+    day.team.forEach(w => { if (!names[w.id]) names[w.id] = w.short || w.name; });
+    const tenth = (v: number) => Math.round(v * 10) / 10;
+    const rows = day.types.map(t => {
+        const tiers = sp.serviceTiers(t.services), readers = sp.setOf(t.readers);
+        const group = tiers ? 0 : readers ? 1 : 2;
+        const first = Number(t.minutes) || 0;
+        const a = t.addMinutes === null ? NaN : Number(t.addMinutes);
+        const codes = (t.codes || []).map(c => String(c));
+        const rvu = codes.map(c => (k.rvu[c] && k.rvu[c].length ? Number(k.rvu[c][0]).toFixed(2) : '-')).join(', ');
+        const goes = tiers ? sp.svcNames(tiers[0]) + (tiers[1].size ? ', then ' + sp.svcNames(tiers[1]) : '') : '';
+        const read = readers ? Array.from(readers).map(id => names[id] || id).sort().join(', ') : '';
+        const match = sp.phrases(t).indexOf(LONE_NODE_KEY) >= 0 ? '(rule) a lymph node alone in its case' : String(t.match || '');
+        const slides = t.slides === null || !Number.isFinite(Number(t.slides)) ? '' : tenth(Number(t.slides));
+        const vals: (string | number)[] = [TYPE_GROUPS[group], t.name, match, codes.join(', '), rvu,
+            tenth(first), tenth(Number.isFinite(a) ? a : first), slides, goes, read, t.delnor ? 'Yes' : '', t.cdh ? 'Yes' : ''];
+        return { group, name: String(t.name || ''), vals };
+    }).sort((x, y) => x.group - y.group || x.name.localeCompare(y.name));
+
+    // The band (A1:L2), as on Assignments.
+    const band = ws.getRange('A1:L2');
+    band.getFormat().getFill().setColor(INK);
+    band.getFormat().getFont().setColor('#ffffff');
+    band.getFormat().setVerticalAlignment(ExcelScript.VerticalAlignment.center);
+    ws.getRange('A1').setValue('CASE TYPES');
+    ws.getRange('A1').getFormat().getFont().setSize(9);
+    ws.getRange('A2').setValue('What each case is weighed and routed by');
+    ws.getRange('A2').getFormat().getFont().setSize(18);
+    ws.getRange('A2').getFormat().getFont().setBold(true);
+    const pub = day.publishedAt ? shortStamp(new Date(day.publishedAt)) : 'unknown';
+    ws.getRange('L1:L2').setValues([['As used by the split for ' + longDate(day.date)], ['Split ' + when + '; from the app, published ' + pub]]);
+    ws.getRange('L1:L2').getFormat().setHorizontalAlignment(ExcelScript.HorizontalAlignment.right);
+    ws.getRange('1:1').getFormat().setRowHeight(20);
+    ws.getRange('2:2').getFormat().setRowHeight(32);
+    ws.getRange('A4').setValue('A copy for reference. Change case types in the scheduling app (Assign -> Case types): '
+        + 'edits made here are not used, and the next Split cases replaces this sheet.');
+    ws.getRange('A4').getFormat().getFont().setItalic(true);
+    ws.getRange('A4').getFormat().getFont().setColor(NOTE_INK);
+
+    // The table, in the app's three groups, A-Z within each.
+    const head = TYPES_TOP, r0 = head + 1, r1 = head + rows.length;
+    const textCols = [0, 1, 2, 3, 4, 8, 9, 10, 11];
+    const rowFmt = TYPES_HEAD.map((_h, i) => (textCols.indexOf(i) >= 0 ? '@' : 'General'));
+    const all: (string | number)[][] = [TYPES_HEAD.slice() as (string | number)[]];
+    rows.forEach(r => all.push(r.vals));
+    const table = ws.getRange('A' + head).getResizedRange(all.length - 1, TYPES_HEAD.length - 1);
+    table.setNumberFormats(all.map(() => rowFmt.slice()));
+    table.setValues(all);
+    headRow(ws.getRange('A' + head + ':L' + head));
+    if (rows.length) {
+        const body = ws.getRange('A' + r0 + ':L' + r1);
+        body.getFormat().setVerticalAlignment(ExcelScript.VerticalAlignment.top);
+        line(body, ExcelScript.BorderIndex.insideHorizontal, RULE, ExcelScript.BorderWeight.thin);
+        ws.getRange('A' + r0 + ':A' + r1).getFormat().getFont().setColor(MUTED);
+        ws.getRange('B' + r0 + ':B' + r1).getFormat().getFont().setBold(true);
+        ws.getRange('E' + r0 + ':H' + r1).getFormat().setHorizontalAlignment(ExcelScript.HorizontalAlignment.right);
+        ws.getRange('K' + r0 + ':L' + r1).getFormat().setHorizontalAlignment(ExcelScript.HorizontalAlignment.center);
+        // A heavier rule where one group ends and the next begins.
+        rows.forEach((r, i) => {
+            if (i && r.group !== rows[i - 1].group) {
+                line(ws.getRange('A' + (r0 + i) + ':L' + (r0 + i)), ExcelScript.BorderIndex.edgeTop, INK, ExcelScript.BorderWeight.medium);
+            }
+        });
+        ws.getAutoFilter().apply(ws.getRange('A' + head + ':L' + r1));
+    }
+    ws.getRange('E' + head + ':H' + head).getFormat().setHorizontalAlignment(ExcelScript.HorizontalAlignment.right);
+    ws.getRange('K' + head + ':L' + head).getFormat().setHorizontalAlignment(ExcelScript.HorizontalAlignment.center);
+
+    // The settings, then what the columns mean (the app's hover tips).
+    const lo = Math.round(((k.slideRange && k.slideRange[0]) || 0.75) * 100 - 100);
+    const hi = Math.round(((k.slideRange && k.slideRange[1]) || 1.5) * 100 - 100);
+    const notes: string[][] = [
+        ['Settings', ''],
+        ['No type, no known code', tenth(Number(s.defaultMinutes) || 0) + ' min'],
+        ['Twice the usual slides', Math.round((Math.pow(2, Number(s.slideEffect) || 0) - 1) * 100) + '% longer'],
+        ['FNA with a cell block', tenth(Number(s.fnaCellBlockMinutes) || 0) + ' min more'],
+        ['', ''],
+        ['About the columns', ''],
+        ['Recognized by', 'Words in the specimen\'s name, separated by ; (whole words; the longest match wins). '
+            + 'A specimen that matches no type is timed by its billing code, or else the minutes above.'],
+        ['Billing codes, Work RVU', 'CPT codes the type is billed under, and the Medicare work RVU of each (CMS 2026). '
+            + 'Work RVUs even out the cases among Delnor\'s pathologists.'],
+        ['First (min)', 'Minutes for the first unit (container, core, polyp). Counted once per case, however many lines of this type it has.'],
+        ['Additional (min)', 'Minutes for each further unit, including further lines of this type in the same case.'],
+        ['Usual slides', 'More slides than usual take a little longer, fewer a little less (' + lo + '% to +' + hi + '%). Blank: not adjusted.'],
+        ['Goes to', 'Sent to whoever is on these services, as long as that keeps them within an even day; after "then", '
+            + 'the backup when no one is on the first. Anything past an even day is shared.'],
+        ['Read by', 'Only these pathologists read it.'],
+        ['Delnor', 'May go to Delnor\'s pathologists on days they are signed up (about a quarter of the day\'s minutes, from these types only).'],
+        ['CDH', 'May go to CDH on days CDH is in a Delnor slot. Every Delnor type may go to CDH too.'],
+    ];
+    const n0 = r1 + 3;
+    const noteRange = ws.getRange('A' + n0 + ':B' + (n0 + notes.length - 1));
+    noteRange.setNumberFormats(notes.map(() => ['@', '@']));
+    noteRange.setValues(notes);
+    [0, 5].forEach(i => headRow(ws.getRange('A' + (n0 + i) + ':L' + (n0 + i))));
+    ws.getRange('A' + (n0 + 1) + ':A' + (n0 + notes.length - 1)).getFormat().getFont().setBold(true);
+
+    // Widths: fitted, with the long columns capped and wrapped.
+    ws.getRange('A' + head + ':L' + r1).getFormat().autofitColumns();
+    [['B', 200], ['C', 260], ['I', 160], ['J', 140]].forEach(c => {
+        const f = ws.getRange(c[0] + ':' + c[0]).getFormat();
+        if (f.getColumnWidth() > Number(c[1])) f.setColumnWidth(Number(c[1]));
+    });
+    ws.getRange('C' + r0 + ':C' + r1).getFormat().setWrapText(true);
+    ws.getRange('I' + r0 + ':J' + r1).getFormat().setWrapText(true);
+    if (rows.length) ws.getRange('A' + r0 + ':L' + r1).getFormat().autofitRows();
+    ws.getFreezePanes().freezeRows(head);
+}
+
 // The split the sheet holds, with any hand changes, as the record it should
 // be: null if there's nothing to send. `key` is its record ('' = it wasn't
 // recorded, as when cases were left unassigned); `changed` if anyone picked
@@ -1282,6 +1422,10 @@ async function main(workbook: ExcelScript.Workbook) {
     // Written last, so a split that stopped part-way leaves A1 empty.
     out.getRange('A1').setValue(status);
     out.getRange('A1').getFormat().getFont().setColor(INK);
+    // The case types the split used, for anyone to look at (a failure here
+    // leaves the split and its record as they are).
+    try { writeCaseTypes(workbook, day, sp, when); }
+    catch (e) { console.log('The Case types sheet was not updated: ' + e); }
     out.activate();
     out.getRange('A1').select();
     // Settings holds the caseApi key: very hidden, so it isn't in the tabs or

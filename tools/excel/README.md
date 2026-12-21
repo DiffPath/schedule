@@ -6,7 +6,7 @@ who's working, their services and the case types, and receives each pathologist'
 
 | File | What it is |
 |---|---|
-| `Case Assignment.xlsx` | The empty workbook: sheets Cases, Assignments, Settings. No data, no key. |
+| `Case Assignment.xlsx` | The empty workbook: sheets Cases, Assignments, Settings. No data, no key. (Split cases adds Case types.) |
 | `split-cases.ts` | Office Script behind the **Split cases** button. Same rules as the app had (ported from `case-distribution.js`). |
 | `split-delnor.ts` | Office Script behind the **Split Delnor** button: a list cut into batches, in order, for the day's Delnor sign-ups, even by RVU. |
 | `show-settings.ts` | Office Script **Show settings**: brings back the Settings sheet, which Split cases keeps very hidden. |
@@ -82,6 +82,14 @@ who's working, their services and the case types, and receives each pathologist'
   totals (fair shares stay as split). A split that left cases unassigned is recorded then too, once
   every case has a pathologist. The hidden columns J:N hold what this needs (record key, each case's
   original pathologist and exact minutes): leave them be. The Note column keeps what the split wrote.
+- **Case types** (a sheet Split cases makes beside Assignments and rewrites on every split): what the
+  split weighed and routed each case by, as the app published it. It lists every case type with the words
+  that recognize it, billing codes and work RVUs, first and additional minutes, usual slides, the service
+  it goes to (and the backup after "then"), who may read it, and whether it may go to Delnor or CDH.
+  Rows are grouped as on the app's page and have filter buttons. Below them are the settings (default
+  minutes, the slide effect, the FNA cell block) and what each column means. It is a copy for reference:
+  case types are still changed in the app (Assign -> Case types), and edits on the sheet are not used. If
+  writing it fails, the split and its record still stand (the script's log says why).
 - Pasting the same list again gives the same split (hand changes dropped) and replaces its record rather
   than counting it twice.
 - If a script does nothing at all, connect to the hospital VPN and try again (the network can block Excel's script runner).
